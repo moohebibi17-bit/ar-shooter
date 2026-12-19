@@ -125,6 +125,8 @@ func lay(c: Control, id: String) -> void:
 	var p := button_place(id)
 	var w: float = BUTTONS[id][0] * p[2]
 	var h: float = BUTTONS[id][1] * p[2]
+	# keep left as left, even when the phone's language is Arabic (Godot flips the screen then)
+	c.layout_direction = Control.LAYOUT_DIRECTION_LTR
 	c.anchor_left = p[0]
 	c.anchor_right = p[0]
 	c.anchor_top = p[1]
