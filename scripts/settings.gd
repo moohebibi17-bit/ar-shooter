@@ -16,6 +16,31 @@ var best_camera := 0
 var camera_colors := 0     # 0 normal, 1 colors swapped, 2 black and white: a fix if a phone shows wrong colors
 var camera_rotation := 0  # quarter turns the player added, if the picture shows turned
 
+# ---- the buttons in the game: where they sit, how big, how see-through
+## id -> [base width, base height, name shown in the controls screen]
+const BUTTONS := {
+	"aim": [88, 88, "إيم"],
+	"fire": [88, 88, "ضرب"],
+	"reload": [50, 50, "ريلود"],
+	"nade": [50, 50, "نيدة"],
+	"slot0": [136, 44, "السلاح 1"],
+	"slot1": [136, 44, "السلاح 2"],
+	"open": [64, 64, "افتح"],
+}
+## id -> [center x, center y (parts of the screen, 0 to 1), size]
+const DEFAULT_LAYOUT := {
+	"aim": [0.104, 0.749, 1.0],
+	"fire": [0.905, 0.749, 1.0],
+	"reload": [0.802, 0.808, 1.0],
+	"nade": [0.909, 0.536, 1.0],
+	"slot0": [0.584, 0.908, 1.0],
+	"slot1": [0.416, 0.908, 1.0],
+	"open": [0.70, 0.56, 1.0],
+}
+var layout := {}
+var button_opacity := 100    # 30 to 100
+var aim_hold := true         # true: hold the aim button to aim; false: tap to turn it on and off
+
 
 func _ready() -> void:
 	var cfg := ConfigFile.new()
@@ -31,6 +56,9 @@ func _ready() -> void:
 		best_camera = cfg.get_value("s", "best_cam", best_camera)
 		camera_rotation = cfg.get_value("s", "cam_rot", camera_rotation)
 		camera_colors = cfg.get_value("s", "cam_col", camera_colors)
+		layout = cfg.get_value("s", "layout", layout)
+		button_opacity = cfg.get_value("s", "btn_alpha", button_opacity)
+		aim_hold = cfg.get_value("s", "aim_hold", aim_hold)
 	if player_name == "":
 		player_name = "لاعب %d" % randi_range(100, 999)
 	apply()
@@ -49,6 +77,9 @@ func save() -> void:
 	cfg.set_value("s", "best_cam", best_camera)
 	cfg.set_value("s", "cam_rot", camera_rotation)
 	cfg.set_value("s", "cam_col", camera_colors)
+	cfg.set_value("s", "layout", layout)
+	cfg.set_value("s", "btn_alpha", button_opacity)
+	cfg.set_value("s", "aim_hold", aim_hold)
 	cfg.save(PATH)
 
 
@@ -66,6 +97,27 @@ func apply() -> void:
 	save()
 
 
-func vibrate() -> void:
+func vibrate(ms := 40, strength := -1.0) -> void:
 	if vibration:
-		Input.vibrate_handheld(40)
+		Input.vibrate_handheld(ms, strength)
+
+
+## Where button id sits: [center x, center y, size].
+func button_place(id: String) -> Array:
+	var v: Array = layout.get(id, DEFAULT_LAYOUT[id])
+	return v if v.size() == 3 else DEFAULT_LAYOUT[id]
+
+
+## Puts control c where the player chose for button id.
+func lay(c: Control, id: String) -> void:
+	var p := button_place(id)
+	var w: float = BUTTONS[id][0] * p[2]
+	var h: float = BUTTONS[id][1] * p[2]
+	c.anchor_left = p[0]
+	c.anchor_right = p[0]
+	c.anchor_top = p[1]
+	c.anchor_bottom = p[1]
+	c.offset_left = -w / 2.0
+	c.offset_right = w / 2.0
+	c.offset_top = -h / 2.0
+	c.offset_bottom = h / 2.0

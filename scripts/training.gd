@@ -13,8 +13,6 @@ const START_PISTOL_SPARE := 24
 const MAX_GRENADES := 4
 const REGEN_AFTER := 10.0      # seconds without damage before health comes back
 const REGEN_SPEED := 20.0      # health per second
-const PICKUP_DISTANCE := 0.4   # with ARCore: bring the camera this close to the loot (m)
-const AIM_PICKUP_TIME := 0.6   # without walking: keep the cross on the loot this long
 const NADE_STEP := 1.0 / 60.0  # the grenade's flight is worked out in steps this long
 const HIP_FOV := 62.0
 const AIM_FOV := 38.0
@@ -103,6 +101,13 @@ var aim_btn: Panel
 var fire_btn: Panel
 var reload_btn: Panel
 var nade_btn: Panel
+var open_btn: Panel
+var box_panel: Panel
+var box_cards: Array[Panel] = []   # card i shows item box_items[i] of the open box
+var box_items: Array[int] = []
+var box_close: Panel
+var open_box := -1     # the loot box whose panel is open, or -1
+var near_box := -1     # the loot box close enough to open, or -1
 var health_fill: Panel
 var health_label: Label
 var hurt: ColorRect
@@ -241,22 +246,19 @@ func _build_world() -> void:
 		_block(self, dir * (17.0 + (i % 2) * 3.0) + Vector3.UP * 0.6, Vector3.ONE * 1.2, Color("#8A6A48"))
 
 
-## Walls and crates around you. They stop bullets and grenades.
+## Plain walls around you, standing on the floor, 1, 1.5 or 2 m high.
+## They stop bullets and grenades. Drawn as one flat box each: light on the phone.
 func _build_obstacles(rng: RandomNumberGenerator) -> void:
 	for i in 6:
 		var a := i * TAU / 6.0 + rng.randf_range(-0.3, 0.3)
 		var d := rng.randf_range(2.0, 5.0) if ar else rng.randf_range(5.0, 11.0)
-		var wall := i % 2 == 0
-		var size: Vector3
-		if ar:
-			size = Vector3(1.6, 1.0, 0.2) if wall else Vector3(0.8, 0.8, 0.8)
-		else:
-			size = Vector3(3.2, 1.9, 0.3) if wall else Vector3(1.4, 1.4, 1.4)
+		var height: float = [1.0, 1.5, 2.0][rng.randi_range(0, 2)]
+		var size := Vector3(1.6 if ar else 3.2, height, 0.15 if ar else 0.3)
 		var b := Node3D.new()
-		b.position = Vector3(sin(a) * d, size.y / 2.0, cos(a) * d)
-		b.rotation.y = a + (0.0 if wall else rng.randf_range(0, 1))
+		b.position = Vector3(sin(a) * d, height / 2.0, cos(a) * d)
+		b.rotation.y = a + rng.randf_range(-0.4, 0.4)
 		add_child(b)
-		_block(b, Vector3.ZERO, size, Color("#8D8F8A") if wall else Color("#8A6A48"))
+		_block(b, Vector3.ZERO, size, Color("#8D8F8A"))
 		obstacle_boxes.append({"xform": b.transform, "half": size / 2.0})
 
 
@@ -285,7 +287,16 @@ func _inside_obstacle(p: Vector3, pad := 0.0) -> int:
 	return -1
 
 
-## Ammo and grenades on the ground.
+## What a box can hold: name, a line about it, how many.
+const ITEMS := {
+	"rifle_ammo": ["ذخيرة رشاش", "للرشاش", 30],
+	"pistol_ammo": ["ذخيرة مسدس", "للمسدس", 12],
+	"nade": ["نيدة", "ترميها وتطرطق", 1],
+}
+const OPEN_DISTANCE := 1.0    # with ARCore: walk this close to a box to open it (m)
+
+
+## Small loot boxes on the ground, with ammo, a grenade, or both.
 func _build_loot(rng: RandomNumberGenerator) -> void:
 	var font := load("res://fonts/Almarai-Bold.ttf")
 	var big := 1.0 if ar else 2.2   # in the yard they are far: make them bigger
@@ -293,88 +304,184 @@ func _build_loot(rng: RandomNumberGenerator) -> void:
 		var a := i * TAU / 10.0 + rng.randf_range(-0.25, 0.25)
 		var d := rng.randf_range(1.5, 6.0) if ar else rng.randf_range(3.0, 12.0)
 		var pos := Vector3(sin(a) * d, 0.0, cos(a) * d)
-		for k in 5:   # not inside a wall or crate
+		for k in 5:   # not inside a wall
 			if _inside_obstacle(pos + Vector3(0, 0.1, 0), 0.3) < 0:
 				break
 			pos *= 0.8
-		var kind := "ammo" if i % 2 == 0 else "nade"
+		var items := []
+		match rng.randi_range(0, 2):
+			0:
+				items = [["rifle_ammo", 30], ["pistol_ammo", 12]]
+			1:
+				items = [["nade", 1]]
+			_:
+				items = [["rifle_ammo", 30], ["pistol_ammo", 12], ["nade", 1]]
 		var node := Node3D.new()
 		node.position = pos
+		node.rotation.y = rng.randf() * TAU
 		node.scale = Vector3.ONE * big
 		add_child(node)
-		if kind == "ammo":
-			_block(node, Vector3(0, 0.07, 0), Vector3(0.28, 0.14, 0.16), Color("#5B6B3A"))
-			_block(node, Vector3(0, 0.145, 0), Vector3(0.29, 0.02, 0.17), Ui.ACCENT)
-		else:
-			_sphere(node, Vector3(0, 0.08, 0), 0.08, _mat(Color("#3E5A3A")))
+		# a small box, 25 x 15 x 15 cm, with an orange band
+		_block(node, Vector3(0, 0.075, 0), Vector3(0.25, 0.15, 0.15), Color("#556B3A"))
+		_block(node, Vector3(0, 0.152, 0), Vector3(0.255, 0.012, 0.155), Color("#46582F"))
+		_block(node, Vector3(0, 0.075, 0), Vector3(0.04, 0.152, 0.152), Ui.ACCENT)
 		var tag := Label3D.new()
-		tag.text = "ذخيرة" if kind == "ammo" else "نيدة"
+		tag.text = "صندوق"
 		tag.font = font
-		tag.font_size = 48
-		tag.pixel_size = 0.004
+		tag.font_size = 40
+		tag.pixel_size = 0.0035
 		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		tag.no_depth_test = true
 		tag.modulate = Color.WHITE
 		tag.outline_size = 8
-		tag.position = Vector3(0, 0.35, 0)
+		tag.position = Vector3(0, 0.28, 0)
 		node.add_child(tag)
-		loot.append({"node": node, "pos": pos, "kind": kind, "gone": false, "aim": 0.0, "big": big})
+		var list := []
+		for it in items:
+			list.append({"kind": it[0], "count": it[1], "gone": false})
+		loot.append({"node": node, "pos": pos, "items": list, "gone": false, "big": big})
 
 
 ## A new round: fresh loot (the room builds its own from the shared seed).
 func _reset_loot() -> void:
+	_close_box()
 	for l in loot:
 		l.node.queue_free()
 	loot.clear()
 	_build_loot(_rng)
 
 
-func _check_loot(delta: float) -> void:
-	if not alive or not running:
+## Which box is close enough to open: walk to it with ARCore, or (where you
+## cannot walk) put the cross on it.
+func _check_loot(_delta: float) -> void:
+	near_box = -1
+	if alive and running:
+		var walking: bool = ar and tracker != null and tracker.running and tracker.tracking
+		var eye := cam.global_position
+		var fwd := -cam.global_basis.z.normalized()
+		var best := INF
+		for i in loot.size():
+			var l: Dictionary = loot[i]
+			if l.gone:
+				continue
+			var c: Vector3 = l.pos + Vector3(0, 0.075 * l.big, 0)
+			if walking:
+				var flat := Vector2(eye.x - c.x, eye.z - c.z).length()
+				if flat <= OPEN_DISTANCE and flat < best:
+					best = flat
+					near_box = i
+			elif aim_pickup:
+				var along := (c - eye).dot(fwd)
+				var off := (eye + fwd * along).distance_to(c)
+				if along > 0.0 and along < 16.0 and off < 0.3 * l.big + along * 0.02 and along < best:
+					best = along
+					near_box = i
+	if open_box >= 0:
+		var l: Dictionary = loot[open_box]
+		var walking: bool = ar and tracker != null and tracker.running and tracker.tracking
+		var far := walking and Vector2(cam.global_position.x - l.pos.x, cam.global_position.z - l.pos.z).length() > OPEN_DISTANCE + 0.5
+		if l.gone or far or not alive or not running:
+			_close_box()   # walked away, or nothing left
+	open_btn.visible = near_box >= 0 and open_box < 0
+
+
+func _open_box(i: int) -> void:
+	if i < 0 or i >= loot.size() or loot[i].gone:
 		return
-	var walking: bool = ar and tracker != null and tracker.running and tracker.tracking
-	var eye := cam.global_position
-	var fwd := -cam.global_basis.z.normalized()
-	for i in loot.size():
-		var l: Dictionary = loot[i]
-		if l.gone:
+	open_box = i
+	Sfx.play(Sfx.click, 0.5)
+	_refresh_box_panel()
+
+
+func _close_box() -> void:
+	open_box = -1
+	if box_panel != null:
+		box_panel.visible = false
+
+
+## The panel: one card per thing in the box. Tap a card to take it.
+func _refresh_box_panel() -> void:
+	for c in box_panel.get_children():
+		c.queue_free()
+	box_cards.clear()
+	box_items.clear()
+	if open_box < 0:
+		box_panel.visible = false
+		return
+	box_panel.visible = true
+	Ui.place(Ui.label(box_panel, "صندوق", 16, Ui.TEXT), 1, 0, -16, 8, 200, 28)
+	Ui.place(Ui.label(box_panel, "اضغط على حاجة باش تهزّها", 12, Ui.MUTED), 1, 0, -90, 8, 220, 28)
+	box_close = Ui.box(box_panel, Color(1, 1, 1, 0.14), Ui.ROUND)
+	Ui.place(box_close, 0, 0, 10, 6, 32, 32)
+	Ui.fill(Ui.label(box_close, "✕", 16, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	var items: Array = loot[open_box].items
+	var n := 0
+	for k in items.size():
+		var it: Dictionary = items[k]
+		if it.gone:
 			continue
-		var c: Vector3 = l.pos + Vector3(0, 0.08 * l.big, 0)
-		if walking:
-			if eye.distance_to(c) <= PICKUP_DISTANCE:
-				_take_loot(i)
-			continue
-		if not aim_pickup:
-			continue
-		# you cannot walk here: keep the cross on it a moment
-		var along := (c - eye).dot(fwd)
-		var off := (eye + fwd * along).distance_to(c)
-		if along > 0.0 and along < 16.0 and off < 0.25 * l.big + along * 0.01:
-			l.aim += delta
-			_say("راك تهزّ %s..." % ("الذخيرة" if l.kind == "ammo" else "النيدة"))
-			if l.aim >= AIM_PICKUP_TIME:
-				_take_loot(i)
+		var info: Array = ITEMS[it.kind]
+		var card := Ui.box(box_panel, Color(0.86, 0.88, 0.9, 0.92), 6)
+		Ui.place(card, 1, 0, -10 - (n % 3) * 142, 46 + (n / 3) * 70, 136, 64)
+		# a little drawing of the thing, on the right
+		var pic := Control.new()
+		pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.add_child(pic)
+		Ui.place(pic, 1, 0.5, -6, 0, 44, 44)
+		if it.kind == "nade":
+			Ui.place(Ui.box(pic, Color("#3E5A3A"), Ui.ROUND), 0.5, 0.5, 0, 3, 30, 30)
+			Ui.place(Ui.box(pic, Color("#2B2E31"), 3), 0.5, 0.5, 0, -14, 12, 8)
 		else:
-			l.aim = 0.0
+			Ui.place(Ui.box(pic, Color("#556B3A"), 4), 0.5, 0.5, 0, 0, 40, 26)
+			Ui.place(Ui.box(pic, Ui.ACCENT, 1), 0.5, 0.5, 0, 0, 6, 26)
+			if it.kind == "pistol_ammo":
+				Ui.place(Ui.box(pic, Color("#C9A24A"), 2), 0.5, 0.5, 12, -6, 8, 8)
+		Ui.place(Ui.label(card, info[0], 13, Color("#15191D")), 1, 0, -54, 6, 80, 20)
+		Ui.place(Ui.label(card, info[1], 10, Color("#4A535C")), 1, 0, -54, 24, 80, 18)
+		Ui.place(Ui.label(card, str(it.count), 15, Color("#15191D"), HORIZONTAL_ALIGNMENT_LEFT), 0, 1, 6, -4, 40, 22)
+		box_cards.append(card)
+		box_items.append(k)
+		n += 1
+	box_panel.offset_bottom = box_panel.offset_top + 52 + ceili(n / 3.0) * 70
 
 
-## Pick up loot number i (the room asks the room maker first).
-func _take_loot(i: int) -> void:
+## Take thing k out of box i (the room asks the room maker first).
+func _take_item(i: int, k: int) -> void:
+	var it: Dictionary = loot[i].items[k]
+	if it.gone:
+		return
+	if it.kind == "nade" and grenades >= MAX_GRENADES:
+		_say("عندك %d نيدات، ما تقدرش تهزّ أكثر" % MAX_GRENADES)
+		return
+	_item_taken(i, k)
+	_give_item(it.kind, it.count)
+
+
+## Thing k of box i is gone (whoever took it).
+func _item_taken(i: int, k: int) -> void:
 	var l: Dictionary = loot[i]
-	l.gone = true
-	l.node.visible = false
-	_give_loot(l.kind)
+	l.items[k].gone = true
+	var left := 0
+	for it in l.items:
+		if not it.gone:
+			left += 1
+	if left == 0:
+		l.gone = true
+		l.node.visible = false
+	if open_box == i:
+		_refresh_box_panel()
 
 
-func _give_loot(kind: String) -> void:
+func _give_item(kind: String, count: int) -> void:
 	Sfx.play(Sfx.reload)
-	if kind == "ammo":
-		weapons[0].reserve += 30
-		weapons[1].reserve += 12
-		_say("خذيت ذخيرة")
-	else:
-		grenades = mini(MAX_GRENADES, grenades + 1)
-		_say("خذيت نيدة")
+	match kind:
+		"rifle_ammo":
+			weapons[0].reserve += count
+		"pistol_ammo":
+			weapons[1].reserve += count
+		"nade":
+			grenades = mini(MAX_GRENADES, grenades + count)
+	_say("خذيت " + ITEMS[kind][0])
 
 
 func _hurt(damage: float) -> void:
@@ -472,22 +579,30 @@ func _build_hud() -> void:
 	root.add_child(Ui.fill(hurt))
 	root.move_child(hurt, 0)
 
-	# left: aim (tap to aim, tap again to stop)
-	aim_btn = _round_button(root, Ui.GLASS, 3, Color.WHITE, 0, 1, 44, -54, 88, "إيم", 17)
-
-	# right: fire, reload, grenade
-	fire_btn = _round_button(root, Color(1.0, 0.35, 0.3, 0.85), 3, Color.WHITE, 1, 1, -36, -54, 88)
+	# the game buttons sit where the player put them (settings, controls)
+	var alpha := Settings.button_opacity / 100.0
+	aim_btn = _round_button(root, Ui.GLASS, 3, Color.WHITE, 0, 0, 0, 0, 88, "إيم", 17)
+	fire_btn = _round_button(root, Color(1.0, 0.35, 0.3, 0.85), 3, Color.WHITE, 0, 0, 0, 0, 88)
 	Ui.place(Ui.box(fire_btn, Color.WHITE, Ui.ROUND), 0.5, 0.5, 0, 0, 16, 16)
-	reload_btn = _round_button(root, Ui.GLASS, 2, Color(1, 1, 1, 0.7), 1, 1, -142, -50, 50, "ريلود")
-	nade_btn = _round_button(root, Ui.GLASS, 2, Color(1, 1, 1, 0.7), 1, 1, -52, -156, 50)
+	reload_btn = _round_button(root, Ui.GLASS, 2, Color(1, 1, 1, 0.7), 0, 0, 0, 0, 50, "ريلود")
+	nade_btn = _round_button(root, Ui.GLASS, 2, Color(1, 1, 1, 0.7), 0, 0, 0, 0, 50)
 	nade_label = Ui.fill(Ui.label(nade_btn, "", 11, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
-
-	# bottom middle: the two weapons
+	open_btn = _round_button(root, Color(0.3, 0.76, 0.54, 0.9), 3, Color.WHITE, 0, 0, 0, 0, 64, "افتح", 15)
+	open_btn.visible = false
+	for pair in [[aim_btn, "aim"], [fire_btn, "fire"], [reload_btn, "reload"], [nade_btn, "nade"], [open_btn, "open"]]:
+		Settings.lay(pair[0], pair[1])
+		pair[0].modulate.a = alpha
 	for i in 2:
 		var b := Ui.box(root, Ui.GLASS, 10)
-		Ui.place(b, 0.5, 1, 71 if i == 0 else -71, -14, 136, 44)
+		Settings.lay(b, "slot%d" % i)
+		b.modulate.a = alpha
 		slot_boxes.append(b)
 		slot_labels.append(Ui.fill(Ui.label(b, "", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label)
+
+	# the open box: a panel in the middle with what is inside
+	box_panel = Ui.box(root, Color(0.055, 0.067, 0.078, 0.86), 12)
+	Ui.place(box_panel, 0.5, 0.5, 0, 6, 444, 190)
+	box_panel.visible = false
 
 
 # ---------------- touch ----------------
@@ -495,6 +610,16 @@ func _build_hud() -> void:
 # A finger that lands anywhere else turns the view as it slides.
 
 func _role_at(pos: Vector2) -> String:
+	if box_panel.visible:
+		if box_close.get_global_rect().grow(8).has_point(pos):
+			return "close"
+		for i in box_cards.size():
+			if box_cards[i].get_global_rect().has_point(pos):
+				return "card%d" % i
+		if box_panel.get_global_rect().has_point(pos):
+			return "none"
+	if open_btn.visible and open_btn.get_global_rect().grow(6).has_point(pos):
+		return "open"
 	var map := [[fire_btn, "fire"], [aim_btn, "aim"], [reload_btn, "reload"], [nade_btn, "nade"],
 			[slot_boxes[0], "slot0"], [slot_boxes[1], "slot1"], [pause_btn, "pause"]]
 	for pair in map:
@@ -506,6 +631,10 @@ func _role_at(pos: Vector2) -> String:
 func _input(event: InputEvent) -> void:
 	# A finger lifting is always counted, even on the pause screen, so the gun never keeps firing.
 	if event is InputEventScreenTouch and not event.pressed:
+		if touches.get(event.index, "") == "aim" and Settings.aim_hold:
+			touches.erase(event.index)
+			if not touches.values().has("aim"):
+				aiming = false   # finger off the aim button: back to normal
 		if touches.get(event.index, "") == "nade" and nade_aiming:
 			nade_aiming = false
 			if not (paused or over):
@@ -544,8 +673,12 @@ func _press(role: String) -> void:
 			if not weapon().automatic:
 				_try_fire()
 		"aim":
-			aiming = not aiming
+			aiming = true if Settings.aim_hold else not aiming
 			Sfx.play(Sfx.click, 0.5)
+		"open":
+			_open_box(near_box)
+		"close":
+			_close_box()
 		"reload":
 			_reload()
 		"nade":
@@ -555,6 +688,8 @@ func _press(role: String) -> void:
 				_say("ما عندكش نيدات: لقاهم في الأرض")
 		"slot0":
 			_switch(0)
+		var r when r.begins_with("card"):
+			_take_item(open_box, box_items[int(r.substr(4))])
 		"slot1":
 			_switch(1)
 		"pause":
@@ -1154,6 +1289,9 @@ func _pause() -> void:
 	touches.clear()
 	fire_held = 0
 	nade_aiming = false
+	if Settings.aim_hold:
+		aiming = false
+	_close_box()
 	var card := _panel("وقفت اللعب", "", 338 if ar else 230)
 	_panel_button(card, 60, "كمّل", Ui.ACCENT, Ui.ON_ACCENT, _resume)
 	_panel_button(card, 114, "عاود من الأول", Ui.LINE, Ui.TEXT, restart)

@@ -58,22 +58,30 @@ func _reset_loot() -> void:
 
 # ---------------- the world, shared by all phones ----------------
 
+## Loot is numbered box * 8 + thing, so the room maker can say who got each thing.
 func _on_loot_gone(index: int, by: int) -> void:
-	if index < 0 or index >= loot.size():
+	var i := index / 8
+	var k := index % 8
+	if i < 0 or i >= loot.size() or k >= loot[i].items.size():
 		return
-	var l: Dictionary = loot[index]
-	l.gone = true
-	l.node.visible = false
-	if by != Net.my_id():
-		return
-	_give_loot(l.kind)
+	var it: Dictionary = loot[i].items[k]
+	var mine: bool = by == Net.my_id()
+	_item_taken(i, k)
+	if mine:
+		_give_item(it.kind, it.count)
 
 
-func _take_loot(i: int) -> void:
+func _take_item(i: int, k: int) -> void:
 	if not alive:
 		return
-	loot[i].gone = true   # ask once; the room maker answers who got it
-	Net.want_loot(i)
+	var it: Dictionary = loot[i].items[k]
+	if it.gone or it.get("asked", false):
+		return
+	if it.kind == "nade" and grenades >= MAX_GRENADES:
+		_say("عندك %d نيدات، ما تقدرش تهزّ أكثر" % MAX_GRENADES)
+		return
+	it.asked = true   # ask once; the room maker answers who got it
+	Net.want_loot(i * 8 + k)
 
 
 # ---------------- the other players ----------------
@@ -227,6 +235,14 @@ func _shoot_players() -> void:
 	var dmg := 30 if weapon().name == "مسدس" else 20
 	if best_head:
 		dmg = int(dmg * 1.5)
+	# you hit your friend: a light buzz, a bit more for the head, longer if it ends him
+	var their_hp: int = Net.state.get(best_id, {"hp": 100}).hp
+	if dmg >= their_hp:
+		Settings.vibrate(120, 0.6)
+	elif best_head:
+		Settings.vibrate(45, 0.45)
+	else:
+		Settings.vibrate(25, 0.3)
 	Net.send_hit(best_id, dmg)
 
 
@@ -326,6 +342,9 @@ func _pause() -> void:
 	touches.clear()
 	fire_held = 0
 	nade_aiming = false
+	if Settings.aim_hold:
+		aiming = false
+	_close_box()
 	var card := _panel("الروم", "", 284)
 	_panel_button(card, 60, "كمّل", Ui.ACCENT, Ui.ON_ACCENT, _resume)
 	_panel_button(card, 114, "خرج من الروم", Ui.LINE, Ui.TEXT, func(): leave_room.emit())

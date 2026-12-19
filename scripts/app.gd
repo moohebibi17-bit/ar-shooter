@@ -92,11 +92,11 @@ func start_camera() -> void:
 	_start_round(true)
 
 
-## Before training: with or without walls and crates.
+## Before training: with or without walls.
 func _start_round(ar: bool) -> void:
 	var root := _new_screen()
 	Ui.place(Ui.label(root, "تدريب بالكاميرا" if ar else "تدريب بلا كاميرا", 24, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 30, 400, 40)
-	Ui.place(Ui.label(root, "تحب نزيدو حواجز؟ (حيوط وصناديق تتخبّى موراهم)", 15, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 80, 500, 26)
+	Ui.place(Ui.label(root, "تحب نزيدو حواجز؟ (حيوط تتخبّى موراهم)", 15, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 80, 500, 26)
 	Ui.place(Ui.button(root, "بلا حواجز", Ui.PANEL, Ui.TEXT, 18, _begin_round.bind(ar, false), 14), 0.5, 0.5, 130, 10, 230, 90)
 	Ui.place(Ui.button(root, "زيد حواجز", Ui.ACCENT, Ui.ON_ACCENT, 18, _begin_round.bind(ar, true), 14), 0.5, 0.5, -130, 10, 230, 90)
 	Ui.place(Ui.button(root, "رجوع", Ui.LINE, Ui.TEXT, 14, show_home), 0.5, 1, 0, -24, 140, 42)
@@ -307,6 +307,7 @@ func show_settings() -> void:
 
 	Ui.place(Ui.button(root, "رجوع", Ui.PANEL, Ui.TEXT, 14, show_home), 1, 0, -28, 18, 80, 44)
 	Ui.place(Ui.label(root, "الإعدادات", 22, Ui.TEXT), 1, 0, -122, 18, 300, 44)
+	Ui.place(Ui.button(root, "التحكم (بلايص الأزرار)", Ui.ACCENT, Ui.ON_ACCENT, 14, show_controls), 0, 0, 28, 18, 210, 44)
 
 	# right panel: performance
 	var perf := Ui.box(root, Ui.PANEL, 14)
@@ -354,7 +355,7 @@ func show_settings() -> void:
 		Settings.apply())
 	Ui.place(vol, 0.5, 0, 0, 156, 352, 28)
 
-	_row(ctl, "فيبرور كي تتضرب", 204)
+	_row(ctl, "الفيبرور", 204)
 	_switch(ctl, 204, func(): return Settings.vibration,
 			func(v): Settings.vibration = v; Settings.save())
 
@@ -425,3 +426,119 @@ func _switch(panel: Control, y: float, get_value: Callable, set_value: Callable)
 		set_value.call(not get_value.call())
 		draw.call())
 	draw.call()
+
+
+# ---------------- controls: move the game buttons ----------------
+
+var _ctl_items := {}      # id -> Panel
+var _ctl_selected := ""
+var _ctl_layout := {}     # being edited; saved with the save button
+var _ctl_info: Label
+
+
+## Drag each button where you like it; tap one to choose it, then make it bigger or smaller.
+func show_controls() -> void:
+	var root := _new_screen()
+	_ctl_items.clear()
+	_ctl_selected = ""
+	_ctl_layout = {}
+	for id in Settings.BUTTONS:
+		_ctl_layout[id] = Settings.button_place(id).duplicate()
+	var opacity := [Settings.button_opacity]
+	var hold := [Settings.aim_hold]
+
+	# a faint picture of the game behind, so you see where the middle is
+	Ui.place(Ui.box(root, Color(1, 1, 1, 0.5), Ui.ROUND), 0.5, 0.5, 0, 0, 6, 6)
+
+	for id in Settings.BUTTONS:
+		var round: bool = Settings.BUTTONS[id][0] == Settings.BUTTONS[id][1]
+		var p := Ui.box(root, Color(0.2, 0.24, 0.28, 0.9), Ui.ROUND if round else 10, 2, Color(1, 1, 1, 0.7))
+		p.mouse_filter = Control.MOUSE_FILTER_STOP
+		Ui.fill(Ui.label(p, Settings.BUTTONS[id][2], 12, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+		_ctl_items[id] = p
+		p.gui_input.connect(_ctl_input.bind(id))
+
+	# the tools, at the top
+	var bar := Ui.box(root, Ui.PANEL, 12)
+	Ui.place(bar, 0.5, 0, 0, 8, 800, 96)
+	bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	_ctl_info = Ui.label(bar, "", 13, Ui.MUTED)
+	Ui.place(_ctl_info, 1, 0, -14, 6, 300, 22)
+	Ui.place(Ui.button(bar, "أكبر +", Ui.LINE, Ui.TEXT, 14, func(): _ctl_resize(0.1)), 1, 0, -14, 34, 80, 40)
+	Ui.place(Ui.button(bar, "أصغر −", Ui.LINE, Ui.TEXT, 14, func(): _ctl_resize(-0.1)), 1, 0, -100, 34, 80, 40)
+
+	Ui.place(Ui.label(bar, "الشفافية", 12, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 40, 4, 130, 20)
+	var op_label := Ui.label(bar, "", 14, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER)
+	Ui.place(op_label, 0.5, 0, 40, 34, 50, 40)
+	var show_op := func():
+		op_label.text = "%d" % opacity[0]
+		for id in _ctl_items:
+			_ctl_items[id].modulate.a = opacity[0] / 100.0
+	Ui.place(Ui.button(bar, "+", Ui.LINE, Ui.TEXT, 16, func():
+		opacity[0] = mini(100, opacity[0] + 10)
+		show_op.call()), 0.5, 0, 90, 34, 40, 40)
+	Ui.place(Ui.button(bar, "−", Ui.LINE, Ui.TEXT, 16, func():
+		opacity[0] = maxi(30, opacity[0] - 10)
+		show_op.call()), 0.5, 0, -10, 34, 40, 40)
+
+	Ui.place(Ui.label(bar, "الإيم", 12, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, -112, 4, 150, 20)
+	var aim_row := Ui.segmented(bar, ["شد", "ضغطة"],
+			func(): return 0 if hold[0] else 1,
+			func(i): hold[0] = i == 0,
+			Callable(), 13)
+	Ui.place(aim_row, 0.5, 0, -112, 34, 150, 40)
+
+	Ui.place(Ui.button(bar, "حفظ", Ui.ACCENT, Ui.ON_ACCENT, 15, func():
+		Settings.layout = _ctl_layout.duplicate(true)
+		Settings.button_opacity = opacity[0]
+		Settings.aim_hold = hold[0]
+		Settings.save()
+		show_settings()), 0, 0, 14, 8, 90, 38)
+	Ui.place(Ui.button(bar, "رجوع", Ui.LINE, Ui.TEXT, 13, show_settings), 0, 0, 14, 52, 90, 36)
+	Ui.place(Ui.button(bar, "كيما كانو", Ui.LINE, Ui.TEXT, 13, func():
+		for id in Settings.BUTTONS:
+			_ctl_layout[id] = Settings.DEFAULT_LAYOUT[id].duplicate()
+		opacity[0] = 100
+		show_op.call()
+		_ctl_draw()), 0, 0, 112, 52, 92, 36)
+
+	show_op.call()
+	_ctl_draw()
+
+
+func _ctl_draw() -> void:
+	for id in _ctl_items:
+		var p: Panel = _ctl_items[id]
+		var saved = Settings.layout
+		Settings.layout = _ctl_layout
+		Settings.lay(p, id)
+		Settings.layout = saved
+		p.add_theme_stylebox_override("panel", Ui.style(Color(0.2, 0.24, 0.28, 0.9),
+				Ui.ROUND if Settings.BUTTONS[id][0] == Settings.BUTTONS[id][1] else 10,
+				3 if id == _ctl_selected else 2, Ui.ACCENT if id == _ctl_selected else Color(1, 1, 1, 0.7)))
+	if _ctl_selected == "":
+		_ctl_info.text = "اسحب الأزرار بصبعك · اضغط على زر باش تكبّرو ولا تصغّرو"
+	else:
+		_ctl_info.text = "%s · الحجم \u2066%d%%\u2069" % [Settings.BUTTONS[_ctl_selected][2], roundi(_ctl_layout[_ctl_selected][2] * 100)]
+
+
+func _ctl_input(event: InputEvent, id: String) -> void:
+	if event is InputEventMouseButton and event.pressed:
+		_ctl_selected = id
+		_ctl_draw()
+	elif event is InputEventMouseMotion and event.button_mask != 0:
+		var vs := get_viewport().get_visible_rect().size
+		var v: Array = _ctl_layout[id]
+		v[0] = clampf(v[0] + event.relative.x / vs.x, 0.03, 0.97)
+		v[1] = clampf(v[1] + event.relative.y / vs.y, 0.05, 0.95)
+		_ctl_selected = id
+		_ctl_draw()
+
+
+func _ctl_resize(step: float) -> void:
+	if _ctl_selected == "":
+		_ctl_info.text = "اختار زر قبل (اضغط عليه)"
+		return
+	var v: Array = _ctl_layout[_ctl_selected]
+	v[2] = clampf(snappedf(v[2] + step, 0.1), 0.6, 1.8)
+	_ctl_draw()
