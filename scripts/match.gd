@@ -50,6 +50,8 @@ func _ready() -> void:
 	Net.player_away.connect(_on_away)
 	Net.connection_lost.connect(_on_lost)
 	Net.connection_back.connect(_on_back)
+	if Settings.debug:
+		_dbg_build()
 
 
 func restart() -> void:
@@ -132,6 +134,7 @@ func _on_pose(id: int, pos: Vector3, yaw: float) -> void:
 	others[id].pos = pos
 	others[id].yaw = yaw
 	others[id].seen = true
+	others[id].t = Time.get_ticks_msec()
 	if not others[id].node.visible:
 		_refresh_others()
 
@@ -226,14 +229,18 @@ func _shoot_players() -> void:
 			best_d = from.distance_to(cp[0])
 			best_head = false
 	if best_id < 0:
+		if _dbg != null:
+			_dbg_miss(from, to)
 		return
 	if _obstacle_distance(from, dir, best_d) < best_d:
 		_say("أوقف الحاجز الرصاصة")
+		_dbg_add("طلقة على %s: أوقفها حاجز اللعبة" % _dbg_name(best_id))
 		return
 	if tracker != null:
 		var wall: float = tracker.center_depth()
 		if wall > 0.0 and wall < best_d - 0.6:
 			_say("يوجد جدار بينكما")
+			_dbg_add("طلقة على %s: جدار حقيقي (العمق %.1f م < %.1f م)" % [_dbg_name(best_id), wall, best_d])
 			return   # a real wall is in front: the depth camera sees it closer than the player
 	hits += 1
 	if best_head:
@@ -253,6 +260,7 @@ func _shoot_players() -> void:
 	else:
 		Settings.vibrate(25, 0.3)
 	Net.claim_hit(best_id, dmg, best_head, Net.HIT_GUN)
+	_dbg_add("إصابة %s%s على بعد %.1f م (%d)" % [_dbg_name(best_id), " في الرأس" if best_head else "", best_d, dmg])
 
 
 func _on_blast(p: Vector3) -> void:
@@ -270,6 +278,7 @@ func _on_blast(p: Vector3) -> void:
 
 
 func _on_hit(_from: int, damage: int) -> void:
+	_dbg_add("أصابك %s (%d)" % [_dbg_name(_from), damage])
 	if not alive:
 		return
 	_hurt(damage)
@@ -342,6 +351,8 @@ func _process(delta: float) -> void:
 		var r := cam.global_basis.x
 		Net.send_pose(cam.global_position, atan2(-r.z, r.x))
 	_draw_others()
+	if _dbg != null and now >= _dbg_next:
+		_dbg_tick()
 
 
 ## During the countdown: work out how ARCore's world sits against north and the start spot.
@@ -364,6 +375,8 @@ func _align() -> void:
 	var rot := Basis(Vector3.UP, atan2(_align_sin, _align_cos))
 	var start := Vector3(_align_start.x, 0, _align_start.z)
 	ar_world = Transform3D(rot, -(rot * start))
+	if not _aligned:
+		_dbg_add("المعايرة: البوصلة %d° · نقطة البداية (%.2f, %.2f)" % [roundi(rad_to_deg(yaw_compass)), start.x, start.z])
 	_aligned = true
 
 
@@ -406,6 +419,12 @@ func _pause() -> void:
 		Settings.camera_colors = (Settings.camera_colors + 1) % 3
 		Settings.save()
 		camera_view.apply_rotation())
+	if _dbg != null:
+		card.offset_top -= 27
+		card.offset_bottom += 27
+		_panel_button(card, 276, "نسخ سجل التشخيص", Ui.PANEL_2, Ui.LASER, func():
+			DisplayServer.clipboard_set(_dbg_text())
+			_say("تم نسخ السجل: ألصقه في المحادثة"))
 
 
 func _on_match_end(winner: int) -> void:
@@ -422,3 +441,123 @@ func _on_match_end(winner: int) -> void:
 			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 100, 400, 22)
 	_panel_button(card, 150, "العودة إلى الغرفة", Ui.ACCENT, Ui.ON_ACCENT, func(): quit.emit())
 	_panel_button(card, 204, "خروج", Ui.LINE, Ui.TEXT, func(): leave_room.emit())
+
+
+# ---------------- diagnosis panel (Settings.debug) ----------------
+# A small box in the corner: where you are, where the others are, the delay to the room
+# maker, and why hits were or were not counted. Updated twice a second, only when it is on.
+# Everything also goes to a log that the pause menu copies, to paste to whoever fixes it.
+
+const REASONS := {
+	"no match": "الجولة لم تبدأ", "who": "لاعب غير معروف", "same team": "نفس الفريق",
+	"dead": "أحدكما خارج اللعب", "away": "اللاعب منقطع", "no place": "لا يُعرف مكان أحدكما",
+	"too far": "بعيد جدًا", "damage": "ضرر غير صحيح", "not facing": "لست مواجهًا له (عند المضيف)",
+	"too fast": "سرعة إطلاق زائدة", "blast place": "مكان الانفجار بعيد",
+	"too many grenades": "قنابل كثيرة", "kind": "نوع غير معروف",
+}
+
+var _dbg: Label = null
+var _dbg_next := 0.0
+var _dbg_snap_next := 0.0
+var _dbg_ping := -1
+var _dbg_events: Array[String] = []   # the last few, on screen
+var _dbg_log: Array[String] = []      # everything, for the copy button (kept short)
+
+
+func _dbg_build() -> void:
+	var root: Control = hud.get_child(0)
+	var bg := Ui.box(root, Color(0, 0, 0, 0.55), 6, 1, Color(Ui.LASER, 0.5))
+	Ui.place(bg, 0, 0, 12, 44, 330, 196)
+	_dbg = Ui.label(bg, "", 10, Color.WHITE)
+	_dbg.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	_dbg.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_dbg.clip_text = true
+	Ui.fill(_dbg)
+	_dbg.offset_left = 8
+	_dbg.offset_right = -8
+	_dbg.offset_top = 6
+	Net.my_hit_refused.connect(func(target: int, why: String):
+		_dbg_add("المضيف رفض إصابتك لـ %s: %s" % [_dbg_name(target), REASONS.get(why, why)]))
+	Net.ping_measured.connect(func(ms: int): _dbg_ping = ms)
+	Net.hit_refused.connect(func(from: int, why: String):
+		if from != Net.my_id():
+			_dbg_add("(مضيف) رُفضت إصابة من %s: %s" % [_dbg_name(from), REASONS.get(why, why)]))
+	Net.player_away.connect(func(id: int, away: bool):
+		_dbg_add("%s %s" % [_dbg_name(id), "انقطع" if away else "عاد"]))
+	Net.connection_lost.connect(func(): _dbg_add("انقطع اتصالك بالغرفة"))
+	Net.connection_back.connect(func(): _dbg_add("عاد اتصالك بالغرفة"))
+	_dbg_add("بداية: الإصدار %d · %s · %s · %s · %d لاعبين" % [BuildInfo.BUILD, OS.get_model_name(),
+			"بيانات" if Net.online else "واي فاي", "مضيف" if Net.is_host() else "ضيف", Net.players.size()])
+	if tracker == null:
+		_dbg_add("لا يوجد ARCore على هذا الهاتف")
+
+
+func _dbg_name(id: int) -> String:
+	return str(Net.players.get(id, {"name": "#%d" % id}).name)
+
+
+func _dbg_add(line: String) -> void:
+	if _dbg == null:
+		return
+	var t := "%5.1f" % (Time.get_ticks_msec() / 1000.0)
+	_dbg_events.append(line)
+	if _dbg_events.size() > 4:
+		_dbg_events.pop_front()
+	_dbg_log.append(t + "  " + line)
+	if _dbg_log.size() > 400:
+		_dbg_log.pop_front()
+
+
+## A shot that touched nobody: how far it passed from the nearest enemy (shows bad alignment).
+func _dbg_miss(from: Vector3, to: Vector3) -> void:
+	var best := INF
+	var who := -1
+	for id in others:
+		var o: Dictionary = others[id]
+		if not o.node.visible or o.team == my_team:
+			continue
+		var b := _body(o)
+		var cp := Geometry3D.get_closest_points_between_segments(from, to, Vector3(b.hips.x, 0.25, b.hips.z), b.head)
+		var d: float = cp[0].distance_to(cp[1])
+		if d < best:
+			best = d
+			who = id
+	if who >= 0 and best < 1.5:
+		_dbg_add("خطأ: الطلقة مرّت على بعد %.2f م من %s" % [best, _dbg_name(who)])
+
+
+func _dbg_lines() -> Array[String]:
+	var l: Array[String] = []
+	var p := cam.global_position
+	var r := cam.global_basis.x
+	var yaw := roundi(rad_to_deg(atan2(-r.z, r.x)))
+	var track := "لا يوجد"
+	if tracker != null:
+		track = "يتتبّع" if tracker.tracking else "ضائع"
+	l.append("التتبّع: %s · المعايرة: %s · الإطارات %d" % [track, "نعم" if _aligned else "لا", Engine.get_frames_per_second()])
+	l.append("أنا: (%.2f, %.2f) ارتفاع %.2f · الاتجاه %d°" % [p.x, p.z, p.y, yaw])
+	l.append("الشبكة: %s · %s · ping %s" % ["بيانات" if Net.online else "واي فاي",
+			"مضيف" if Net.is_host() else "ضيف", ("%d ms" % _dbg_ping) if _dbg_ping >= 0 else "…"])
+	var ms := Time.get_ticks_msec()
+	for id in others:
+		var o: Dictionary = others[id]
+		var st: Dictionary = Net.state.get(id, {})
+		var age := "لم يصل" if not o.seen else "%d ms" % (ms - int(o.get("t", ms)))
+		l.append("%s%s: %.1f م · آخر موقع %s · صحة %d%s" % [_dbg_name(id), " (فريقي)" if o.team == my_team else "",
+				Vector2(o.pos.x - p.x, o.pos.z - p.z).length(), age, int(st.get("hp", 0)),
+				" · منقطع" if st.get("away", false) else ""])
+	return l
+
+
+func _dbg_tick() -> void:
+	_dbg_next = now + 0.5
+	var lines := _dbg_lines()
+	_dbg.text = "\n".join(lines + ["—"] + _dbg_events)
+	if now >= _dbg_snap_next:
+		_dbg_snap_next = now + 2.0
+		Net.ping_host()
+		_dbg_log.append("%5.1f  [حالة] %s" % [Time.get_ticks_msec() / 1000.0, " | ".join(lines)])
+
+
+func _dbg_text() -> String:
+	return "سجل تشخيص AR Shooter\n" + "\n".join(_dbg_log) + "\n[الآن] " + " | ".join(_dbg_lines())

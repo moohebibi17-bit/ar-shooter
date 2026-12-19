@@ -648,6 +648,11 @@ func show_settings() -> void:
 	_switch(ctl, 204, func(): return Settings.vibration,
 			func(v): Settings.vibration = v; Settings.save())
 
+	_row(ctl, "وضع التشخيص", 236)
+	_note(ctl, "لوحة صغيرة في مباريات الغرف لكشف الأخطاء", 262)
+	_switch(ctl, 240, func(): return Settings.debug,
+			func(v): Settings.debug = v; Settings.save())
+
 
 func _heading(panel: Control, text: String) -> void:
 	Ui.place(Ui.label(panel, text, 13, Ui.MUTED), 1, 0, -16, 14, 300, 22)

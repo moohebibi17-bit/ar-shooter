@@ -8,6 +8,7 @@ var fps := 60
 var sensitivity := 60        # aim sensitivity, 1 to 100
 var volume := 80             # 0 to 100
 var vibration := true
+var debug := false          # the diagnosis panel in room matches
 var battery_saver := true    # draws the 3D view at 75%: less heat
 var camera_quality := 1      # for the camera modes: 0 low, 1 medium, 2 high
 var player_name := ""
@@ -56,6 +57,7 @@ func _ready() -> void:
 		sensitivity = cfg.get_value("s", "sens", sensitivity)
 		volume = cfg.get_value("s", "vol", volume)
 		vibration = cfg.get_value("s", "vib", vibration)
+		debug = cfg.get_value("s", "debug", debug)
 		battery_saver = cfg.get_value("s", "saver", battery_saver)
 		camera_quality = cfg.get_value("s", "camq", camera_quality)
 		best_training = cfg.get_value("s", "best", best_training)
@@ -87,6 +89,7 @@ func save() -> void:
 	cfg.set_value("s", "sens", sensitivity)
 	cfg.set_value("s", "vol", volume)
 	cfg.set_value("s", "vib", vibration)
+	cfg.set_value("s", "debug", debug)
 	cfg.set_value("s", "saver", battery_saver)
 	cfg.set_value("s", "camq", camera_quality)
 	cfg.set_value("s", "best", best_training)

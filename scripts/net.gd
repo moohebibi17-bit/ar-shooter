@@ -389,6 +389,8 @@ const NADE_REACH := 4.0         # target to blast point (blast radius 2.5, poses
 const NADE_THROW := 40.0        # shooter to blast point
 
 signal hit_refused(from_id: int, why: String)
+signal my_hit_refused(target: int, why: String)   # the room maker said no to one of your hits
+signal ping_measured(ms: int)
 
 var refused := 0                # hits the room maker said no to (for tests)
 var last_pose := {}             # id -> [pos, yaw]: where each player was last
@@ -415,6 +417,10 @@ func _judge(from: int, target: int, damage: int, head: bool, kind: int, at: Vect
 	if why != "":
 		refused += 1
 		hit_refused.emit(from, why)
+		if from == my_id():
+			my_hit_refused.emit(target, why)
+		else:
+			_refused.rpc_id(from, target, why)
 		return
 	if target == my_id():
 		hit_received.emit(from, damage)
@@ -492,6 +498,32 @@ func _hit(from: int, damage: int) -> void:
 	if multiplayer.get_remote_sender_id() != 1:
 		return
 	hit_received.emit(from, damage)
+
+
+## The room maker said no to your hit, and why (for the diagnosis panel).
+@rpc("authority", "reliable")
+func _refused(target: int, why: String) -> void:
+	if multiplayer.get_remote_sender_id() == 1:
+		my_hit_refused.emit(target, why)
+
+
+## How long a message takes to the room maker and back (diagnosis panel only).
+func ping_host() -> void:
+	if is_host():
+		ping_measured.emit(0)
+	elif in_room() and not rejoining:
+		_ping.rpc_id(1, Time.get_ticks_msec())
+
+
+@rpc("any_peer", "unreliable")
+func _ping(t: int) -> void:
+	if is_host():
+		_pong.rpc_id(multiplayer.get_remote_sender_id(), t)
+
+
+@rpc("authority", "unreliable")
+func _pong(t: int) -> void:
+	ping_measured.emit(Time.get_ticks_msec() - t)
 
 
 ## Each phone tells everyone its own health.
