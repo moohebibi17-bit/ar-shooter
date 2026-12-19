@@ -20,6 +20,11 @@ const GYRO_DEADZONE := 0.005   # rad/s: ignore the tiny drift of a phone held st
 ## true: the phone camera shows the real world behind the game
 var ar := false
 var camera_view: CanvasLayer
+## ARCore, when the phone has it: then the game also sees you walk
+var tracker: Node = null
+## turns and moves ARCore's world into the game's (the room mode lines up all phones)
+var ar_world := Transform3D()
+var ar_zoom := 1.0
 
 var cam: Camera3D
 var gun: Node3D
@@ -42,6 +47,9 @@ var ar_settle := 0.0
 var weapons: Array[Weapon] = []
 var current := 0
 var grenades := 0
+var nade_aiming := false   # the grenade button is held: show where it will land
+var nade_marker: MeshInstance3D
+var blast_radius := BLAST_RADIUS
 
 var targets: Array[Dictionary] = []
 var nades: Array[Dictionary] = []
@@ -176,6 +184,11 @@ func _build_world() -> void:
 	if ar:
 		camera_view = preload("res://scripts/camera_view.gd").new()
 		camera_view.status_changed.connect(func(text): camera_status = text)
+		var Tracker := preload("res://scripts/ar_tracker.gd")
+		if Tracker.availability() >= 1:
+			tracker = Tracker.new()
+			add_child(tracker)
+			camera_view.tracker = tracker
 		add_child(camera_view)
 		return
 
@@ -304,6 +317,10 @@ func _role_at(pos: Vector2) -> String:
 func _input(event: InputEvent) -> void:
 	# A finger lifting is always counted, even on the pause screen, so the gun never keeps firing.
 	if event is InputEventScreenTouch and not event.pressed:
+		if touches.get(event.index, "") == "nade" and nade_aiming:
+			nade_aiming = false
+			if not (paused or over):
+				_throw_grenade()   # let go of the button: throw
 		touches.erase(event.index)
 		_count_fire()
 		if not (paused or over):
@@ -343,7 +360,8 @@ func _press(role: String) -> void:
 		"reload":
 			_reload()
 		"nade":
-			_throw_grenade()
+			if running and grenades > 0:
+				nade_aiming = true   # hold to see where it lands, let go to throw
 		"slot0":
 			_switch(0)
 		"slot1":
@@ -377,6 +395,26 @@ func _look(delta: float) -> void:
 
 
 func _look_ar(delta: float) -> void:
+	if tracker != null and tracker.running:
+		var st: String = tracker.status()
+		if st.begins_with("error"):
+			# ARCore did not start on this phone: go back to the plain camera and the gyroscope
+			camera_view.use_plain_camera()
+			tracker.queue_free()
+			tracker = null
+			camera_status = ""
+			return
+		camera_status = "ثبّت «Google Play Services for AR» من البلاي ستور، ورجع" if st == "install" else ""
+	if tracker != null and tracker.running:
+		tracker.update(get_viewport().get_visible_rect().size)
+		recoil = lerpf(recoil, 0.0, minf(1.0, delta * 9.0))
+		ar_zoom = lerpf(ar_zoom, 1.6 if aiming else 1.0, minf(1.0, delta * 14.0))
+		var t: Transform3D = ar_world * tracker.pose
+		t.basis = t.basis * Basis(Vector3.RIGHT, deg_to_rad(recoil))
+		cam.transform = t
+		cam.fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(tracker.base_fov) / 2.0) / ar_zoom))
+		camera_view.set_zoom(ar_zoom)
+		return
 	var g := Input.get_gyroscope()
 	if g.length() > GYRO_DEADZONE:
 		ar_basis = ar_basis * Basis(g.normalized(), g.length() * delta)
@@ -425,6 +463,7 @@ func restart() -> void:
 	paused = false
 	touches.clear()
 	fire_held = 0
+	nade_aiming = false
 	_shown_slot = -1
 	if overlay != null:
 		overlay.queue_free()
@@ -465,6 +504,7 @@ func _process(delta: float) -> void:
 
 	_update_targets(delta)
 	_update_nades(delta)
+	_update_nade_marker()
 	_update_flashes()
 
 	# gun sways back after each shot, and moves to the middle when aiming
@@ -498,8 +538,9 @@ func _spawn_target() -> void:
 	node.add_child(body)
 	_sphere(node, Vector3(0, 1.88, 0), 0.18, _mat(Color("#F2F4F5")))
 	var dist := _rng.randf_range(4.0, 9.0) if ar else _rng.randf_range(7.0, 16.0)
+	var here := Vector3(cam.global_position.x, 0, cam.global_position.z) if ar else Vector3.ZERO
 	var t := {
-		"node": node, "angle": _rng.randf() * TAU, "radius": dist,
+		"node": node, "center": here, "angle": _rng.randf() * TAU, "radius": dist,
 		"speed": _rng.randf_range(-2.2, 2.2) / dist,   # metres per second -> radians per second
 		"born": now, "end": now + _rng.randf_range(2.6, 3.6), "alive": true, "rise": 0.01,
 	}
@@ -509,7 +550,7 @@ func _spawn_target() -> void:
 
 func _place_target(t: Dictionary) -> void:
 	var a: float = t.angle
-	t.node.position = Vector3(sin(a), 0, cos(a)) * t.radius
+	t.node.position = t.get("center", Vector3.ZERO) + Vector3(sin(a), 0, cos(a)) * t.radius
 	t.node.rotation.y = a
 	t.node.scale = Vector3(1, t.rise, 1)
 
@@ -607,13 +648,56 @@ func _switch(i: int) -> void:
 	Sfx.play(Sfx.click)
 
 
+func _nade_start() -> Array:
+	var fwd := -cam.global_basis.z.normalized()
+	var speed := 6.0 if ar else 11.0   # with the camera you play in a room: a softer throw
+	return [cam.global_position + fwd * 0.6, (fwd + Vector3.UP * 0.35).normalized() * speed]
+
+
+## Where the grenade will first touch the ground.
+func _nade_landing() -> Vector3:
+	var s := _nade_start()
+	var p: Vector3 = s[0]
+	var v: Vector3 = s[1]
+	for i in 300:
+		v.y -= 9.8 * 0.02
+		p += v * 0.02
+		if p.y <= 0.07:
+			return Vector3(p.x, 0.02, p.z)
+	return Vector3(p.x, 0.02, p.z)
+
+
+func _update_nade_marker() -> void:
+	if nade_marker == null:
+		nade_marker = MeshInstance3D.new()
+		var disc := CylinderMesh.new()
+		disc.top_radius = 1.0
+		disc.bottom_radius = 1.0
+		disc.height = 0.02
+		disc.radial_segments = 32
+		disc.rings = 1
+		nade_marker.mesh = disc
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.albedo_color = Color(1.0, 0.35, 0.3, 0.35)
+		m.no_depth_test = true
+		nade_marker.material_override = m
+		nade_marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(nade_marker)
+	nade_marker.visible = nade_aiming and grenades > 0
+	if nade_marker.visible:
+		nade_marker.position = _nade_landing()
+		nade_marker.scale = Vector3(blast_radius, 1, blast_radius)
+
+
 func _throw_grenade() -> void:
 	if not running or grenades <= 0:
 		return
 	grenades -= 1
-	var fwd := -cam.global_basis.z.normalized()
-	var node := _sphere(self, cam.global_position + fwd * 0.6, 0.07, _mat(Color("#3E5A3A")))
-	nades.append({"node": node, "vel": (fwd + Vector3.UP * 0.35).normalized() * 11.0, "at": now + FUSE})
+	var s := _nade_start()
+	var node := _sphere(self, s[0], 0.07, _mat(Color("#3E5A3A")))
+	nades.append({"node": node, "vel": s[1], "at": now + FUSE})
 	Sfx.play(Sfx.click)
 
 
@@ -632,13 +716,19 @@ func _update_nades(delta: float) -> void:
 		n.node.position = p
 		if now >= n.at:
 			for t in targets:
-				if t.alive and (t.node.position + Vector3.UP * 0.9).distance_to(p) <= BLAST_RADIUS:
+				if t.alive and (t.node.position + Vector3.UP * 0.9).distance_to(p) <= blast_radius:
 					_kill(t, false)
+			_on_blast(p)
 			Sfx.play(Sfx.boom)
 			Settings.vibrate()
-			_flash(p, 0.15, BLAST_RADIUS * 0.8, Ui.ACCENT)
+			_flash(p, 0.15, blast_radius * 0.8, Ui.ACCENT)
 			n.node.queue_free()
 			nades.erase(n)
+
+
+## For the room mode: a grenade went off at p.
+func _on_blast(_p: Vector3) -> void:
+	pass
 
 
 ## A quick ball of light that grows and fades.
@@ -762,6 +852,7 @@ func _pause() -> void:
 	paused = true
 	touches.clear()
 	fire_held = 0
+	nade_aiming = false
 	var card := _panel("وقفت اللعب", "", 338 if ar else 230)
 	_panel_button(card, 60, "كمّل", Ui.ACCENT, Ui.ON_ACCENT, _resume)
 	_panel_button(card, 114, "عاود من الأول", Ui.LINE, Ui.TEXT, restart)

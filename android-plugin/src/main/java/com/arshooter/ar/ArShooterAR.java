@@ -1,0 +1,360 @@
+package com.arshooter.ar;
+
+import android.app.Activity;
+import android.content.Context;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.media.Image;
+import android.opengl.GLES11Ext;
+import android.opengl.GLES20;
+import android.view.Surface;
+
+import androidx.annotation.NonNull;
+
+import com.google.ar.core.ArCoreApk;
+import com.google.ar.core.Camera;
+import com.google.ar.core.CameraIntrinsics;
+import com.google.ar.core.Config;
+import com.google.ar.core.Frame;
+import com.google.ar.core.Plane;
+import com.google.ar.core.Pose;
+import com.google.ar.core.Session;
+import com.google.ar.core.TrackingState;
+
+import org.godotengine.godot.Godot;
+import org.godotengine.godot.plugin.GodotPlugin;
+import org.godotengine.godot.plugin.UsedByGodot;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+import javax.microedition.khronos.opengles.GL10;
+
+/**
+ * ARCore for the game. ARCore follows where the phone is in the room (it sees you walk),
+ * finds the floor, and says how far the real thing in the middle of the screen is.
+ *
+ * Godot runs the game on the same thread as onGLDrawFrame, so the getters below read
+ * what the last frame left, without locks.
+ */
+public class ArShooterAR extends GodotPlugin {
+	private Session session;
+	private boolean wanted;          // the game asked to start
+	private boolean resumed;
+	private boolean installAsked;
+	private String status = "";
+
+	private int textureId = -1;
+	private int viewWidth = 1, viewHeight = 1;
+	private boolean geometryDirty = true;
+	private int sensorOrientation = 90;
+
+	// what the last frame left
+	private final float[] pose = new float[8];   // x y z, quaternion x y z w, tracking (0 stopped, 1 paused, 2 tracking)
+	private final float[] intrinsics = new float[4];  // fx fy of the picture, picture width and height
+	private byte[] imageY = new byte[0];
+	private byte[] imageUV = new byte[0];
+	private int imageWidth, imageHeight;
+	private long frameId;
+	private float floorY = Float.NaN;
+	private float centerDepth = -1f;
+	private boolean depthOn;
+
+	public ArShooterAR(Godot godot) {
+		super(godot);
+	}
+
+	@NonNull
+	@Override
+	public String getPluginName() {
+		return "ArShooterAR";
+	}
+
+	/** 2 = this phone can use ARCore, 1 = still checking, 0 = it cannot. */
+	@UsedByGodot
+	public int availability() {
+		Activity a = getActivity();
+		if (a == null) return 0;
+		ArCoreApk.Availability av = ArCoreApk.getInstance().checkAvailability(a);
+		if (av.isTransient()) return 1;
+		return av.isSupported() ? 2 : 0;
+	}
+
+	@UsedByGodot
+	public String getStatus() {
+		return status;
+	}
+
+	/** Starts ARCore. The camera permission must already be given. */
+	@UsedByGodot
+	public void start() {
+		wanted = true;
+		Activity a = getActivity();
+		if (a != null) a.runOnUiThread(this::openSession);
+	}
+
+	@UsedByGodot
+	public void stop() {
+		wanted = false;
+		Activity a = getActivity();
+		if (a != null) a.runOnUiThread(() -> {
+			if (session != null) {
+				resumed = false;
+				session.pause();
+				session.close();
+				session = null;
+			}
+			frameId = 0;
+			floorY = Float.NaN;
+			status = "";
+		});
+	}
+
+	private void openSession() {
+		Activity a = getActivity();
+		if (a == null || !wanted) return;
+		try {
+			if (session == null) {
+				ArCoreApk.InstallStatus s = ArCoreApk.getInstance().requestInstall(a, !installAsked);
+				if (s == ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
+					installAsked = true;
+					status = "install";
+					return; // comes back in onMainResume
+				}
+				Session ns = new Session(a);
+				Config c = new Config(ns);
+				c.setUpdateMode(Config.UpdateMode.LATEST_CAMERA_IMAGE);
+				c.setFocusMode(Config.FocusMode.AUTO);
+				c.setPlaneFindingMode(Config.PlaneFindingMode.HORIZONTAL);
+				c.setLightEstimationMode(Config.LightEstimationMode.DISABLED);
+				depthOn = ns.isDepthModeSupported(Config.DepthMode.AUTOMATIC);
+				c.setDepthMode(depthOn ? Config.DepthMode.AUTOMATIC : Config.DepthMode.DISABLED);
+				ns.configure(c);
+				readSensorOrientation(a, ns.getCameraConfig().getCameraId());
+				session = ns;
+				geometryDirty = true;
+			}
+			session.resume();
+			resumed = true;
+			status = "ok";
+		} catch (Throwable t) {
+			status = "error: " + t.getClass().getSimpleName();
+			resumed = false;
+		}
+	}
+
+	private void readSensorOrientation(Activity a, String cameraId) {
+		try {
+			CameraManager m = (CameraManager) a.getSystemService(Context.CAMERA_SERVICE);
+			Integer o = m.getCameraCharacteristics(cameraId).get(CameraCharacteristics.SENSOR_ORIENTATION);
+			if (o != null) sensorOrientation = o;
+		} catch (Throwable ignored) {
+		}
+	}
+
+	@Override
+	public void onMainResume() {
+		if (wanted) openSession();
+	}
+
+	@Override
+	public void onMainPause() {
+		if (session != null && resumed) {
+			resumed = false;
+			session.pause();
+		}
+	}
+
+	@Override
+	public void onGLSurfaceChanged(GL10 gl, int width, int height) {
+		viewWidth = width;
+		viewHeight = height;
+		geometryDirty = true;
+	}
+
+	private int displayRotation() {
+		Activity a = getActivity();
+		if (a == null) return Surface.ROTATION_90;
+		return a.getWindowManager().getDefaultDisplay().getRotation();
+	}
+
+	@Override
+	public void onGLDrawFrame(GL10 gl) {
+		Session s = session;
+		if (s == null || !resumed) return;
+		try {
+			if (textureId < 0) {
+				int[] t = new int[1];
+				GLES20.glGenTextures(1, t, 0);
+				textureId = t[0];
+				GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId);
+				GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+				GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+				GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0);
+			}
+			s.setCameraTextureName(textureId);
+			if (geometryDirty) {
+				s.setDisplayGeometry(displayRotation(), viewWidth, viewHeight);
+				geometryDirty = false;
+			}
+			Frame f = s.update();
+			Camera c = f.getCamera();
+			TrackingState ts = c.getTrackingState();
+			Pose p = c.getDisplayOrientedPose();
+			pose[0] = p.tx();
+			pose[1] = p.ty();
+			pose[2] = p.tz();
+			pose[3] = p.qx();
+			pose[4] = p.qy();
+			pose[5] = p.qz();
+			pose[6] = p.qw();
+			pose[7] = ts == TrackingState.TRACKING ? 2 : (ts == TrackingState.PAUSED ? 1 : 0);
+
+			CameraIntrinsics ci = c.getImageIntrinsics();
+			float[] focal = ci.getFocalLength();
+			int[] dims = ci.getImageDimensions();
+			intrinsics[0] = focal[0];
+			intrinsics[1] = focal[1];
+			intrinsics[2] = dims[0];
+			intrinsics[3] = dims[1];
+
+			copyImage(f);
+			findFloor(s);
+			readDepth(f);
+		} catch (Throwable t) {
+			status = "error: " + t.getClass().getSimpleName();
+		}
+	}
+
+	private void copyImage(Frame f) {
+		Image img;
+		try {
+			img = f.acquireCameraImage();
+		} catch (Throwable notYet) {
+			return;
+		}
+		try {
+			int w = img.getWidth(), h = img.getHeight();
+			int cw = w / 2, chh = h / 2;
+			if (imageY.length != w * h) imageY = new byte[w * h];
+			if (imageUV.length != cw * chh * 2) imageUV = new byte[cw * chh * 2];
+			Image.Plane[] planes = img.getPlanes();
+
+			ByteBuffer yb = planes[0].getBuffer();
+			int yStride = planes[0].getRowStride();
+			for (int row = 0; row < h; row++) {
+				yb.position(row * yStride);
+				yb.get(imageY, row * w, w);
+			}
+
+			ByteBuffer ub = planes[1].getBuffer();
+			ByteBuffer vb = planes[2].getBuffer();
+			int uStride = planes[1].getRowStride(), uPix = planes[1].getPixelStride();
+			int vStride = planes[2].getRowStride(), vPix = planes[2].getPixelStride();
+			int i = 0;
+			for (int row = 0; row < chh; row++) {
+				int ur = row * uStride, vr = row * vStride;
+				for (int col = 0; col < cw; col++) {
+					imageUV[i++] = ub.get(ur + col * uPix);
+					imageUV[i++] = vb.get(vr + col * vPix);
+				}
+			}
+			imageWidth = w;
+			imageHeight = h;
+			frameId++;
+		} finally {
+			img.close();
+		}
+	}
+
+	private void findFloor(Session s) {
+		float lowest = Float.NaN;
+		for (Plane p : s.getAllTrackables(Plane.class)) {
+			if (p.getTrackingState() != TrackingState.TRACKING || p.getSubsumedBy() != null) continue;
+			if (p.getType() != Plane.Type.HORIZONTAL_UPWARD_FACING) continue;
+			float y = p.getCenterPose().ty();
+			if (Float.isNaN(lowest) || y < lowest) lowest = y;
+		}
+		if (!Float.isNaN(lowest)) floorY = lowest;
+	}
+
+	private void readDepth(Frame f) {
+		if (!depthOn) return;
+		Image d;
+		try {
+			d = f.acquireDepthImage16Bits();
+		} catch (Throwable notYet) {
+			return;
+		}
+		try {
+			Image.Plane pl = d.getPlanes()[0];
+			ByteBuffer b = pl.getBuffer().order(ByteOrder.nativeOrder());
+			int x = d.getWidth() / 2, y = d.getHeight() / 2;
+			int mm = b.getShort(y * pl.getRowStride() + x * pl.getPixelStride()) & 0xFFFF;
+			centerDepth = mm > 0 ? mm / 1000f : -1f;
+		} finally {
+			d.close();
+		}
+	}
+
+	/** Where the phone is: x y z, then its turn as a quaternion x y z w, then tracking (2 = good). */
+	@UsedByGodot
+	public float[] getPose() {
+		return pose;
+	}
+
+	/** Grows by one with each new camera picture. */
+	@UsedByGodot
+	public int getFrameId() {
+		return (int) frameId;
+	}
+
+	/** Brightness of the picture, one byte per pixel. */
+	@UsedByGodot
+	public byte[] getImageY() {
+		return imageY;
+	}
+
+	/** Color of the picture at half size: two bytes per pixel. */
+	@UsedByGodot
+	public byte[] getImageUV() {
+		return imageUV;
+	}
+
+	/** Picture width, height, and how many quarter turns (clockwise) make it upright on screen. */
+	@UsedByGodot
+	public int[] getImageInfo() {
+		int deg;
+		switch (displayRotation()) {
+			case Surface.ROTATION_90: deg = 90; break;
+			case Surface.ROTATION_180: deg = 180; break;
+			case Surface.ROTATION_270: deg = 270; break;
+			default: deg = 0;
+		}
+		int turns = ((sensorOrientation - deg + 360) % 360) / 90;
+		return new int[] {imageWidth, imageHeight, turns};
+	}
+
+	/** Focal length x and y of the camera picture in pixels, then its width and height. */
+	@UsedByGodot
+	public float[] getIntrinsics() {
+		return intrinsics;
+	}
+
+	/** Height of the floor in ARCore's world, or NaN while not found yet. */
+	@UsedByGodot
+	public float getFloorY() {
+		return floorY;
+	}
+
+	/** How far the real thing in the middle of the screen is, in meters; -1 if not known. */
+	@UsedByGodot
+	public float getCenterDepth() {
+		return centerDepth;
+	}
+
+	@UsedByGodot
+	public boolean hasDepth() {
+		return depthOn;
+	}
+}

@@ -1,0 +1,31 @@
+// Android plugin for the game: ARCore (where the phone is, the camera picture,
+// the floor and how far the wall in front is). Built into an .aar that Godot adds to the APK.
+plugins {
+    id 'com.android.library' version '8.13.2'
+}
+
+android {
+    namespace 'com.arshooter.ar'
+    compileSdk 36
+    defaultConfig {
+        minSdk 24
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    compileOnly 'org.godotengine:godot:4.8.0.stable'
+    implementation 'com.google.ar:core:1.58.0'
+}
+
+// Copy the built plugin next to the game's export plugin.
+tasks.register('copyAar', Copy) {
+    from(layout.buildDirectory.dir('outputs/aar'))
+    include('*-release.aar')
+    into('../addons/arshooter_ar/bin')
+    rename { 'ArShooterAR.aar' }
+}
+afterEvaluate { tasks.named('assembleRelease') { finalizedBy('copyAar') } }

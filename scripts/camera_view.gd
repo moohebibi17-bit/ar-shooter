@@ -13,12 +13,14 @@ uniform int colors = 0;          // 0 normal, 1 blue and red swapped, 2 black an
 uniform int rot = 0;            // quarter turns, clockwise
 uniform vec2 img_size = vec2(640.0, 480.0);
 uniform vec2 screen_size = vec2(844.0, 390.0);
+uniform float zoom = 1.0;       // aiming makes the picture bigger
 
 void fragment() {
 	vec2 disp = (rot % 2 == 1) ? img_size.yx : img_size;
 	float s = max(screen_size.x / disp.x, screen_size.y / disp.y);   // fill the screen, crop the rest
 	vec2 scaled = disp * s;
-	vec2 p = (UV * screen_size - (screen_size - scaled) * 0.5) / scaled;
+	vec2 p = ((UV - 0.5) / zoom + 0.5) * screen_size;
+	p = (p - (screen_size - scaled) * 0.5) / scaled;
 	vec2 q = p;
 	if (rot == 1) q = vec2(p.y, 1.0 - p.x);
 	else if (rot == 2) q = vec2(1.0 - p.x, 1.0 - p.y);
@@ -39,6 +41,11 @@ void fragment() {
 const HEIGHTS := [480, 720, 1080]
 
 var feed: CameraFeed
+## With ARCore, the picture comes from the plugin instead of Godot's camera
+var tracker: Node = null
+var _last_frame := -1
+var _ar_y: ImageTexture
+var _ar_uv: ImageTexture
 var _rect: ColorRect
 var _mat: ShaderMaterial
 var _auto_rot := 0
@@ -69,6 +76,17 @@ func _ready() -> void:
 	_start.call_deferred()
 
 
+## ARCore did not work: use Godot's own camera instead.
+func use_plain_camera() -> void:
+	tracker = null
+	_rect.material = null
+	_start()
+
+
+func set_zoom(z: float) -> void:
+	_mat.set_shader_parameter("zoom", z)
+
+
 func _on_permission(permission: String, granted: bool) -> void:
 	if not permission.ends_with("CAMERA"):
 		return
@@ -79,6 +97,12 @@ func _on_permission(permission: String, granted: bool) -> void:
 
 
 func _start() -> void:
+	if tracker != null:
+		tracker.start()
+		_mat.set_shader_parameter("rgb_mode", false)
+		apply_rotation()
+		status_changed.emit("")
+		return
 	CameraServer.monitoring_feeds = true
 	var feeds := CameraServer.feeds()
 	for f in feeds:
@@ -150,11 +174,46 @@ func apply_rotation() -> void:
 func _process(_delta: float) -> void:
 	if _rect.material != null:
 		_mat.set_shader_parameter("screen_size", get_viewport().get_visible_rect().size)
+	if tracker != null and tracker.running:
+		_update_ar_picture()
 	var now := Time.get_ticks_msec() / 1000.0
+	if tracker != null and tracker.running and now >= _info_next:
+		_info_next = now + 2.0
+		var st: String = tracker.status()
+		_info.text = "ARCore %s · %s · ارض %s · عمق %.1f" % [st, "يتبع" if tracker.tracking else "يحوّس",
+				"لقاها" if tracker.floor_found else "-", tracker.center_depth()]
 	if feed != null and now >= _info_next:
 		_info_next = now + 2.0
 		_info.text = "%s · t%d · r%d+%d · c%d%s" % [_format_name, feed.get_datatype(), _auto_rot,
 				Settings.camera_rotation, Settings.camera_colors, _sample()]
+
+
+## Puts the newest ARCore picture on screen.
+func _update_ar_picture() -> void:
+	var p: Object = tracker.plugin
+	var id: int = p.getFrameId()
+	if id == _last_frame or id == 0:
+		return
+	_last_frame = id
+	var info: PackedInt32Array = p.getImageInfo()
+	var w := info[0]
+	var h := info[1]
+	if w <= 0 or h <= 0:
+		return
+	var yi := Image.create_from_data(w, h, false, Image.FORMAT_R8, p.getImageY())
+	var uvi := Image.create_from_data(w / 2, h / 2, false, Image.FORMAT_RG8, p.getImageUV())
+	if _ar_y == null or _ar_y.get_width() != w:
+		_ar_y = ImageTexture.create_from_image(yi)
+		_ar_uv = ImageTexture.create_from_image(uvi)
+		_mat.set_shader_parameter("y_tex", _ar_y)
+		_mat.set_shader_parameter("uv_tex", _ar_uv)
+		_mat.set_shader_parameter("img_size", Vector2(w, h))
+		_auto_rot = info[2]
+		apply_rotation()
+		_rect.material = _mat
+	else:
+		_ar_y.update(yi)
+		_ar_uv.update(uvi)
 
 
 ## Reads the middle of the picture (brightness, then the two color values).
@@ -173,6 +232,8 @@ func _sample() -> String:
 
 
 func _exit_tree() -> void:
+	if tracker != null:
+		return
 	if feed != null:
 		feed.feed_is_active = false
 	CameraServer.monitoring_feeds = false

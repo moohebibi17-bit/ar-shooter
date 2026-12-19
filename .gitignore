@@ -8,3 +8,9 @@
 *.keystore
 *.jks
 SECRETS-not-in-git/
+
+# Android build template (installed by tools/build_apk.sh) and plugin build files
+/android/
+android-plugin/build/
+android-plugin/.gradle/
+android-plugin/local.properties

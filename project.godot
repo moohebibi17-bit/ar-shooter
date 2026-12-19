@@ -16,6 +16,7 @@ boot_splash/show_image=false
 Settings="*res://scripts/settings.gd"
 Sfx="*res://scripts/sfx.gd"
 Updater="*res://scripts/updater.gd"
+Net="*res://scripts/net.gd"
 
 [display]
 
@@ -24,6 +25,10 @@ window/size/viewport_height=390
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/handheld/orientation=4
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/arshooter_ar/plugin.cfg")
 
 [gui]
 
@@ -34,6 +39,7 @@ theme/custom_font="res://fonts/Almarai-Bold.ttf"
 pointing/emulate_touch_from_mouse=true
 sensors/enable_gyroscope=true
 sensors/enable_gravity=true
+sensors/enable_magnetometer=true
 
 [rendering]
 

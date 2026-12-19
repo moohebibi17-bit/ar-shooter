@@ -4,8 +4,9 @@
 #   tools/build_apk.sh            build and publish
 #   tools/build_apk.sh --local    build only
 #
-# Needs: Godot 4.8 (GODOT=path), its Android export templates, a Java JDK, an Android
-# SDK path in Godot's editor settings, and the signing key:
+# Needs: Godot 4.8 (GODOT=path), its Android export templates (with android_source.zip),
+# a Java JDK, an Android SDK (platform 36, build-tools 36.1.0, NDK 29) set in Godot's
+# editor settings, and the signing key:
 #   KEYSTORE=SECRETS-not-in-git/release.keystore   (alias arshooter)
 #   KEYSTORE_PASS=...   or line 2 of SECRETS-not-in-git/android-secrets.txt
 # Always sign with the SAME key, or phones refuse to install the update.
@@ -31,7 +32,12 @@ export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$KEYSTORE"
 export GODOT_ANDROID_KEYSTORE_RELEASE_USER=arshooter
 export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="$KEYSTORE_PASS"
 "$GODOT" --headless --path . --import >/dev/null 2>&1 || true
-"$GODOT" --headless --path . --export-release Android build/ArShooter.apk
+# The APK is built with Gradle (for the ARCore plugin); Godot puts its Android
+# build template in android/ by itself the first time.
+for try in 1 2 3; do   # Maven Central sometimes says "too many requests": try again
+  "$GODOT" --headless --path . --export-release Android build/ArShooter.apk && break
+  sleep 30
+done
 if command -v apksigner >/dev/null; then apksigner verify build/ArShooter.apk; fi
 ls -lh build/ArShooter.apk
 
