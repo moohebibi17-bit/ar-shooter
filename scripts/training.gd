@@ -123,9 +123,9 @@ var _shown_aim := -1
 
 var _mats := {}
 var _rng := RandomNumberGenerator.new()
-var _style_slot_on := Ui.style(Color(0.055, 0.067, 0.078, 0.88), 10, 2, Ui.ACCENT)
+var _style_slot_on := Ui.style(Color(Ui.BG, 0.88), 10, 2, Ui.ACCENT)
 var _style_slot_off := Ui.style(Ui.GLASS, 10)
-var _style_aim_on := Ui.style(Color(1.0, 0.54, 0.24, 0.9), Ui.ROUND, 3, Color.WHITE)
+var _style_aim_on := Ui.style(Color(Ui.ACCENT, 0.9), Ui.ROUND, 3, Color.WHITE)
 var _style_aim_off := Ui.style(Ui.GLASS, Ui.ROUND, 3, Color.WHITE)
 
 
@@ -410,7 +410,7 @@ func _refresh_box_panel() -> void:
 		box_panel.visible = false
 		return
 	box_panel.visible = true
-	Ui.place(Ui.label(box_panel, "صندوق", 16, Ui.TEXT), 1, 0, -16, 8, 200, 28)
+	Ui.place(Ui.title(box_panel, "صندوق", 16, Ui.TEXT), 1, 0, -16, 8, 200, 28)
 	Ui.place(Ui.label(box_panel, "اضغط على حاجة باش تهزّها", 12, Ui.MUTED), 1, 0, -90, 8, 220, 28)
 	box_close = Ui.box(box_panel, Color(1, 1, 1, 0.14), Ui.ROUND)
 	Ui.place(box_close, 0, 0, 10, 6, 32, 32)
@@ -439,7 +439,7 @@ func _refresh_box_panel() -> void:
 				Ui.place(Ui.box(pic, Color("#C9A24A"), 2), 0.5, 0.5, 12, -6, 8, 8)
 		Ui.place(Ui.label(card, info[0], 13, Color("#15191D")), 1, 0, -54, 6, 80, 20)
 		Ui.place(Ui.label(card, info[1], 10, Color("#4A535C")), 1, 0, -54, 24, 80, 18)
-		Ui.place(Ui.label(card, str(it.count), 15, Color("#15191D"), HORIZONTAL_ALIGNMENT_LEFT), 0, 1, 6, -4, 40, 22)
+		Ui.place(Ui.title(card, str(it.count), 15, Color("#15191D"), HORIZONTAL_ALIGNMENT_LEFT), 0, 1, 6, -4, 40, 22)
 		box_cards.append(card)
 		box_items.append(k)
 		n += 1
@@ -524,7 +524,7 @@ func _round_button(root: Control, fill: Color, border: int, border_color: Color,
 func _pill(root: Control, x: float, w: float) -> Label:
 	var bg := Ui.box(root, Ui.GLASS, 14)
 	Ui.place(bg, 0.5, 0, x, 10, w, 28)
-	return Ui.fill(Ui.label(bg, "", 14, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
+	return Ui.fill(Ui.title(bg, "", 15, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
 
 
 func _build_hud() -> void:
@@ -556,7 +556,7 @@ func _build_hud() -> void:
 	# top: time and points
 	time_label = _pill(root, 64, 116)
 	score_label = _pill(root, -64, 116)
-	center_label = Ui.label(root, "", 44, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	center_label = Ui.title(root, "", 44, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
 	Ui.place(center_label, 0.5, 0.5, 0, -60, 400, 60)
 	status_label = Ui.label(root, "", 15, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
 	Ui.place(status_label, 0.5, 0.5, 0, 44, 500, 24)
@@ -573,7 +573,7 @@ func _build_hud() -> void:
 	Ui.place(hbg, 0, 0, 96, 10, 170, 26)
 	health_fill = Ui.box(hbg, Ui.GREEN, 6)
 	Ui.place(health_fill, 0, 0.5, 3, 0, 164, 20)
-	health_label = Ui.fill(Ui.label(hbg, "", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
+	health_label = Ui.fill(Ui.title(hbg, "", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
 	hurt = ColorRect.new()
 	hurt.color = Color(1, 0.1, 0.1, 0)
 	hurt.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -587,7 +587,7 @@ func _build_hud() -> void:
 	Ui.place(Ui.box(fire_btn, Color.WHITE, Ui.ROUND), 0.5, 0.5, 0, 0, 16, 16)
 	reload_btn = _round_button(root, Ui.GLASS, 2, Color(1, 1, 1, 0.7), 0, 0, 0, 0, 50, "ريلود")
 	nade_btn = _round_button(root, Ui.GLASS, 2, Color(1, 1, 1, 0.7), 0, 0, 0, 0, 50)
-	nade_label = Ui.fill(Ui.label(nade_btn, "", 11, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
+	nade_label = Ui.fill(Ui.title(nade_btn, "", 11, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
 	open_btn = _round_button(root, Color(0.3, 0.76, 0.54, 0.9), 3, Color.WHITE, 0, 0, 0, 0, 64, "افتح", 15)
 	open_btn.visible = false
 	for pair in [[aim_btn, "aim"], [fire_btn, "fire"], [reload_btn, "reload"], [nade_btn, "nade"], [open_btn, "open"]]:
@@ -598,10 +598,10 @@ func _build_hud() -> void:
 		Settings.lay(b, "slot%d" % i)
 		b.modulate.a = alpha
 		slot_boxes.append(b)
-		slot_labels.append(Ui.fill(Ui.label(b, "", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label)
+		slot_labels.append(Ui.fill(Ui.title(b, "", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label)
 
 	# the open box: a panel in the middle with what is inside
-	box_panel = Ui.box(root, Color(0.055, 0.067, 0.078, 0.86), 12)
+	box_panel = Ui.box(root, Color(Ui.BG, 0.86), 12)
 	Ui.place(box_panel, 0.5, 0.5, 0, 6, 444, 190)
 	box_panel.visible = false
 
@@ -1308,9 +1308,9 @@ func _panel(title: String, big: String, height := 0) -> Control:
 	if height == 0:
 		height = 270 if big != "" else 230
 	Ui.place(card, 0.5, 0.5, 0, 0, 440, height)
-	Ui.place(Ui.label(card, title, 20, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 14 if big != "" else 16, 380, 30)
+	Ui.place(Ui.title(card, title, 22, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 14 if big != "" else 16, 380, 30)
 	if big != "":
-		Ui.place(Ui.label(card, big, 32, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 46, 380, 44)
+		Ui.place(Ui.title(card, big, 34, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 46, 380, 44)
 	return card
 
 

@@ -18,6 +18,8 @@ var _rooms_box: VBoxContainer
 
 func _ready() -> void:
 	RenderingServer.set_default_clear_color(Ui.BG)
+	# the screens are laid out by hand: an Arabic phone must not mirror them
+	get_tree().root.set_layout_direction(Window.LAYOUT_DIRECTION_LTR)
 	Updater.found.connect(func(): if _on_home: show_home())
 	Net.room_changed.connect(func(): if _on_lobby: show_lobby())
 	Net.match_started.connect(_start_match)
@@ -72,6 +74,7 @@ func _new_screen() -> Control:
 	bg.color = Ui.BG
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(Ui.fill(bg))
+	Ui.grid(root)
 	return root
 
 
@@ -84,49 +87,98 @@ func show_home() -> void:
 	var root := _new_screen()
 	_on_home = true
 
-	Ui.place(Ui.label(root, GAME_NAME, 24, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 22, 400, 40)
-	Ui.place(Ui.button(root, "الإعدادات", Ui.PANEL, Ui.TEXT, 14, show_settings), 0, 0, 28, 20, 110, 44)
-	Ui.place(Ui.button(root, "البروفايل والصحاب", Ui.PANEL, Ui.TEXT, 14, show_profile), 0, 0, 146, 20, 160, 44)
+	# header: you on the right, profile and settings on the left
+	var av := Ui.box(root, Ui.PANEL_2, Ui.ROUND, 2, Ui.ACCENT)
+	Ui.place(av, 1, 0, -20, 12, 40, 40)
+	Ui.fill(Ui.title(av, Settings.player_name.left(1).to_upper(), 18, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER))
+	Ui.place(Ui.title(root, "مرحبا %s!" % Settings.player_name, 17, Ui.TEXT), 1, 0, -70, 8, 260, 26)
 	if Online.available():
-		var dot := Ui.box(root, Ui.GREEN if Online.is_online() else Ui.MUTED, Ui.ROUND)
-		Ui.place(dot, 0, 0, 316, 38, 9, 9)
-		if Online.requests.size() > 0:
-			Ui.place(Ui.label(root, "طلب صداقة جديد!", 12, Ui.ACCENT, HORIZONTAL_ALIGNMENT_LEFT), 0, 0, 330, 30, 140, 24)
+		var on := Online.is_online()
+		Ui.place(Ui.box(root, Ui.GREEN if on else Ui.MUTED, Ui.ROUND), 1, 0, -70, 40, 8, 8)
+		Ui.place(Ui.label(root, "متصل" if on else Online.status_text(), 12, Ui.GREEN if on else Ui.MUTED), 1, 0, -84, 32, 240, 22)
+	Ui.place(Ui.button(root, "الإعدادات", Ui.PANEL, Ui.TEXT, 14, show_settings, 8), 0, 0, 20, 12, 104, 42)
+	var prof := Ui.button(root, "البروفايل والصحاب", Ui.PANEL, Ui.TEXT, 14, show_profile, 8)
+	Ui.paint(prof, Ui.PANEL, 8, 1, Ui.LINE)
+	Ui.place(prof, 0, 0, 134, 12, 168, 42)
+	if Online.available() and Online.requests.size() > 0:
+		var badge := Ui.box(root, Ui.RED, 6)
+		Ui.place(badge, 0, 0, 236, 2, 118, 20)
+		Ui.fill(Ui.label(badge, "طلب صداقة جديد!", 11, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 
-	# big card: the room, to play with friends with the camera
-	var br := Ui.button(root, "", Ui.ACCENT, Ui.ON_ACCENT, 14, show_room_menu.bind(""), 16)
-	Ui.place(br, 1, 1, -28, -24, 430, 258)
-	Ui.place(Ui.label(br, "بالكاميرا (AR) · سولو، ديو ولا سكواد", 14, Ui.ON_ACCENT), 1, 0, -22, 18, 390, 24)
-	Ui.place(Ui.label(br, "الروم مع صحابك", 34, Ui.ON_ACCENT), 1, 0.5, -22, -14, 380, 48)
+	# right column: the logo
+	var brand := Control.new()
+	brand.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(brand)
+	Ui.place(brand, 1, 0, -20, 64, 300, 250)
+	var shield := Logo.new()
+	brand.add_child(shield)
+	Ui.place(shield, 0.5, 0, 0, 22, 72, 80)
+	var word := Logo.new()
+	word.wordmark = true
+	word.word_size = 44
+	brand.add_child(word)
+	Ui.place(word, 0.5, 0, 0, 108, 300, 56)
+	Ui.place(Ui.title(brand, "الواقع هو الساحة", 20, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 166, 300, 30)
+	var ver := "نسخة %d" % BuildInfo.BUILD if BuildInfo.BUILD > 0 else "نسخة تجريبية"
+	Ui.place(Ui.label(brand, ver, 12, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 202, 300, 18)
+
+	# left: the room card (whole card is a button)
+	var br := Ui.button(root, "", Ui.PANEL, Ui.TEXT, 14, show_room_menu.bind(""), 12)
+	Ui.paint(br, Ui.PANEL, 12, 1, Ui.LINE)
+	_span(br, 20, 336, 64, 140)
+	Ui.accent_bar(br, 140)
+	Ui.place(Ui.title(br, "الروم مع صحابك", 30, Ui.TEXT), 1, 0, -22, 14, 340, 46)
+	Ui.place(Ui.label(br, "بالكاميرا (AR) · سولو، ديو ولا سكواد", 13, Ui.MUTED), 1, 0, -22, 64, 340, 22)
 	var room_note := "كونو في نفس البلاصة · ويفي ولا بيانات"
+	var note_color := Ui.MUTED
 	if Online.accounts_on() and not Online.signed_in_now():
 		room_note = "تحتاج حساب Google"
-	Ui.place(Ui.label(br, room_note, 14, Ui.ON_ACCENT), 1, 0.5, -22, 22, 380, 24)
-	var go := Ui.box(br, Ui.ON_ACCENT, 10)
-	Ui.place(go, 1, 1, -22, -20, 110, 42)
-	Ui.fill(Ui.label(go, "ادخل", 16, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER))
+		note_color = Ui.ACCENT
+	Ui.place(Ui.label(br, room_note, 13, note_color), 1, 0, -22, 90, 340, 22)
+	var go := Ui.box(br, Ui.ACCENT, 10)
+	Ui.place(go, 0, 0.5, 18, 0, 132, 60)
+	Ui.fill(Ui.title(go, "ادخل", 22, Ui.ON_ACCENT, HORIZONTAL_ALIGNMENT_CENTER))
 
-	# training card: in a virtual yard, or on the real world with the camera
-	var tr := Ui.box(root, Ui.PANEL, 16)
-	Ui.place(tr, 0, 1, 28, -24, 320, 258)
-	Ui.place(Ui.label(tr, "تدريب", 30, Ui.TEXT), 1, 0.5, -22, -40, 280, 44)
-	Ui.place(Ui.label(tr, "أهداف تتحرك 360°", 14, Ui.MUTED), 1, 0.5, -22, -6, 280, 24)
-	Ui.place(Ui.label(tr, "أحسن نتيجة %d · بالكاميرا %d" % [Settings.best_training, Settings.best_camera], 14, Ui.MUTED), 1, 0.5, -22, 20, 280, 24)
-	Ui.place(Ui.button(tr, "بلا كاميرا", Ui.ACCENT, Ui.ON_ACCENT, 15, start_training), 1, 1, -22, -20, 130, 42)
-	Ui.place(Ui.button(tr, "بالكاميرا", Ui.LINE, Ui.TEXT, 15, start_camera), 0, 1, 22, -20, 130, 42)
+	# left: training
+	var tr := Ui.box(root, Ui.PANEL, 12, 1, Ui.LINE)
+	_span(tr, 20, 336, 216, 98)
+	Ui.place(Ui.title(tr, "تدريب", 24, Ui.TEXT), 1, 0, -22, 12, 200, 36)
+	Ui.place(Ui.label(tr, "أهداف تتحرك 360°", 13, Ui.MUTED), 1, 0, -22, 48, 200, 20)
+	var best := Ui.title(tr, "أحسن نتيجة %d · بالكاميرا %d" % [Settings.best_training, Settings.best_camera], 13, Ui.MUTED)
+	Ui.place(best, 1, 0, -22, 68, 220, 20)
+	var cam := Ui.button(tr, "بالكاميرا", Ui.PANEL_2, Ui.TEXT, 15, start_camera, 8)
+	Ui.paint(cam, Ui.PANEL_2, 8, 1, Ui.LASER)
+	Ui.place(cam, 0, 0.5, 148, 0, 120, 50)
+	Ui.place(Ui.button(tr, "بلا كاميرا", Ui.ACCENT, Ui.ON_ACCENT, 15, start_training, 8), 0, 0.5, 18, 0, 120, 50)
 
-	var ver := "نسخة %d" % BuildInfo.BUILD if BuildInfo.BUILD > 0 else "نسخة تجريبية"
-	Ui.place(Ui.label(root, ver, 11, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 1, 0, -4, 200, 16)
-
-	# a new build is out: offer it at the top
+	# a new build is out: a bar at the bottom
 	if Updater.available():
 		var bar := Ui.button(root, "كاين تحديث جديد (نسخة %d) · اضغط باش تحمّلو" % Updater.latest,
-				Ui.GREEN, Ui.ON_ACCENT, 14, Callable(), 10)
+				Color(Ui.ACCENT, 0.12), Ui.ACCENT, 14, Callable(), 8)
+		Ui.paint(bar, Color(Ui.ACCENT, 0.12), 8, 1, Color(Ui.ACCENT, 0.5))
 		bar.pressed.connect(func():
 			Sfx.play(Sfx.click, 0.5)
 			Updater.download()
 			bar.text = "راه يتحمّل... كي يكمل، افتحو وثبّتو")
-		Ui.place(bar, 0.5, 0, 0, 66, 380, 36)
+		_span(bar, 20, 20, 326, 40)
+
+
+## Stretches c across its parent: 'left' and 'right' px from the sides, at y with height h.
+func _span(c: Control, left: float, right: float, y: float, h: float) -> void:
+	c.anchor_left = 0
+	c.anchor_right = 1
+	c.anchor_top = 0
+	c.anchor_bottom = 0
+	c.offset_left = left
+	c.offset_right = -right
+	c.offset_top = y
+	c.offset_bottom = y + h
+
+
+## The top of a screen: back button on the right and the title next to it.
+func _top(root: Control, title: String, back: String, on_back: Callable) -> void:
+	Ui.place(Ui.button(root, back, Ui.PANEL, Ui.TEXT, 14, on_back, 8), 1, 0, -20, 12, 80, 42)
+	Ui.place(Ui.title(root, title, 22, Ui.TEXT), 1, 0, -112, 10, 320, 44)
 
 
 func start_training() -> void:
@@ -173,28 +225,20 @@ func _end_round_node() -> void:
 func show_room_menu(message: String) -> void:
 	var root := _new_screen()
 	Net.leave()
-	Ui.place(Ui.button(root, "رجوع", Ui.PANEL, Ui.TEXT, 14, show_home), 1, 0, -28, 18, 80, 44)
-	Ui.place(Ui.label(root, "الروم", 22, Ui.TEXT), 1, 0, -122, 18, 300, 44)
+	_top(root, "الروم", "رجوع", show_home)
 	# without an account: training only (no rooms, Wi-Fi or mobile data)
 	if Online.accounts_on() and not Online.signed_in_now():
 		_need_account(root, "الروم (ويفي ولا بيانات) تحتاج حساب. بلا حساب تقدر تلعب التدريب برك")
 		return
 
 	# your name
-	var name_edit := LineEdit.new()
-	name_edit.text = Settings.player_name
-	name_edit.max_length = 16
-	name_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	name_edit.add_theme_font_size_override("font_size", 15)
-	name_edit.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL, 10))
-	name_edit.add_theme_stylebox_override("focus", Ui.style(Ui.PANEL, 10, 2, Ui.ACCENT))
+	var name_edit := _field(root, Settings.player_name, 16, 15)
 	name_edit.text_changed.connect(func(t):
 		if t.strip_edges() != "":
 			Settings.player_name = t.strip_edges()
 			Settings.save())
-	root.add_child(name_edit)
-	Ui.place(name_edit, 0, 0, 28, 18, 220, 44)
-	Ui.place(Ui.label(root, "اسمك:", 14, Ui.MUTED), 0, 0, 256, 18, 60, 44)
+	Ui.place(name_edit, 0, 0, 20, 12, 180, 42)
+	Ui.place(Ui.label(root, "اسمك:", 13, Ui.MUTED), 0, 0, 206, 12, 56, 42)
 	name_edit.text_submitted.connect(func(_t): Online.change_name(Settings.player_name))
 	name_edit.focus_exited.connect(func(): Online.change_name(Settings.player_name))
 
@@ -207,62 +251,93 @@ func show_room_menu(message: String) -> void:
 				Settings.save()
 				show_room_menu(""),
 			Callable(), 14)
-	Ui.place(how, 0.5, 0, 0, 98, 300, 38)
+	Ui.place(how, 0.5, 0, 0, 14, 260, 38)
 
-	# make a room
-	var make := Ui.box(root, Ui.PANEL, 16)
-	Ui.place(make, 1, 1, -28, -24, 384, 210)
-	Ui.place(Ui.label(make, "اصنع روم", 24, Ui.TEXT), 1, 0, -20, 18, 340, 36)
-	Ui.place(Ui.label(make, "صحابك يدخلو بالكود اللي يبانلك", 14, Ui.MUTED), 1, 0, -20, 56, 340, 22)
-	Ui.place(Ui.label(make, "بالإنترنت تاع التيليفون، بلا ويفي" if data else "لازم تكونو كامل في نفس الويفي", 13, Ui.MUTED), 1, 0, -20, 80, 340, 22)
-	Ui.place(Ui.button(make, "اصنع", Ui.ACCENT, Ui.ON_ACCENT, 16, func():
+	if message != "":
+		Ui.place(Ui.label(root, message, 13, Ui.RED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 58, 640, 22)
+
+	# make a room (right half)
+	var make := Ui.box(root, Ui.PANEL, 12, 1, Ui.LINE)
+	make.anchor_left = 0.5
+	make.anchor_right = 1
+	make.offset_left = 6
+	make.offset_right = -20
+	make.anchor_top = 0
+	make.anchor_bottom = 1
+	make.offset_top = 84
+	make.offset_bottom = -16
+	Ui.accent_bar(make)
+	Ui.place(Ui.title(make, "اصنع روم", 26, Ui.TEXT), 1, 0, -20, 16, 300, 40)
+	Ui.place(Ui.label(make, "صحابك يدخلو بالكود اللي يبانلك", 14, Ui.MUTED), 1, 0, -20, 62, 340, 22)
+	Ui.place(Ui.label(make, "بالإنترنت تاع التيليفون، بلا ويفي" if data else "لازم تكونو كامل في نفس الويفي", 13, Ui.MUTED), 1, 0, -20, 88, 340, 22)
+	Ui.place(Ui.button(make, "اصنع", Ui.ACCENT, Ui.ON_ACCENT, 20, func():
 		var err := Net.host_online() if data else Net.host_room()
 		if err != "":
 			show_room_menu(err)
 		else:
-			show_lobby()), 1, 1, -20, -20, 130, 44)
+			show_lobby(), 10), 1, 1, -20, -20, 160, 56)
 
-	# join a room
-	var join := Ui.box(root, Ui.PANEL, 16)
-	Ui.place(join, 0, 1, 28, -24, 384, 210)
-	Ui.place(Ui.label(join, "ادخل لروم", 24, Ui.TEXT), 1, 0, -20, 18, 340, 36)
-	var code := LineEdit.new()
+	# join a room (left half)
+	var join := Ui.box(root, Ui.PANEL, 12, 1, Ui.LINE)
+	join.anchor_left = 0
+	join.anchor_right = 0.5
+	join.offset_left = 20
+	join.offset_right = -6
+	join.anchor_top = 0
+	join.anchor_bottom = 1
+	join.offset_top = 84
+	join.offset_bottom = -16
+	Ui.place(Ui.title(join, "ادخل لروم", 26, Ui.TEXT), 1, 0, -20, 16, 300, 40)
+	var code := _field(join, "", 6 if data else 3, 20)
 	code.placeholder_text = "الكود"
-	code.max_length = 6 if data else 3
 	code.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
-	code.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	code.add_theme_font_size_override("font_size", 18)
-	code.add_theme_stylebox_override("normal", Ui.style(Ui.LINE, 10))
-	code.add_theme_stylebox_override("focus", Ui.style(Ui.LINE, 10, 2, Ui.ACCENT))
-	join.add_child(code)
-	Ui.place(code, 1, 0, -20, 60, 150, 44)
+	code.add_theme_font_override("font", Ui.head_font())
+	Ui.place(code, 1, 0, -20, 64, 140, 46)
 	var do_join := func(ip: String):
 		var err := Net.join_online(ip) if data else Net.join(ip)
 		if err != "":
 			show_room_menu(err)
 		else:
 			_wait_screen()
-	Ui.place(Ui.button(join, "ادخل", Ui.ACCENT, Ui.ON_ACCENT, 16, func():
+	Ui.place(Ui.button(join, "ادخل", Ui.ACCENT, Ui.ON_ACCENT, 17, func():
 		var c: String = code.text.strip_edges()
-		do_join.call(c if data else Net.code_to_ip(c))),
-			1, 0, -180, 60, 100, 44)
+		do_join.call(c if data else Net.code_to_ip(c)), 8),
+			1, 0, -168, 64, 96, 46)
 	if Engine.has_singleton(AR_PLUGIN):
-		Ui.place(Ui.button(join, "سكاني QR", Ui.LINE, Ui.TEXT, 13, func():
-			Engine.get_singleton(AR_PLUGIN).scanQr()), 0, 0, 14, 60, 84, 44)
+		var scan := Ui.button(join, "سكاني QR", Ui.PANEL_2, Ui.TEXT, 13, func():
+			Engine.get_singleton(AR_PLUGIN).scanQr(), 8)
+		Ui.paint(scan, Ui.PANEL_2, 8, 1, Ui.LASER)
+		Ui.place(scan, 0, 0, 14, 64, 92, 46)
 	if data:
-		Ui.place(Ui.label(join, "الكود فيه 6 أرقام. ولا صاحبك يعرضك من الروم تاعو", 12, Ui.MUTED), 1, 0, -20, 116, 344, 20)
-		Ui.place(Ui.label(join, Online.status_text(), 12, Ui.GREEN if Online.is_online() else Ui.ACCENT), 1, 0, -20, 142, 344, 20)
+		Ui.place(Ui.label(join, "الكود فيه 6 أرقام. ولا صاحبك يعرضك من الروم تاعو", 12, Ui.MUTED), 1, 0, -20, 124, 360, 20)
+		Ui.place(Ui.label(join, Online.status_text(), 12, Ui.GREEN if Online.is_online() else Ui.ACCENT), 1, 0, -20, 148, 360, 20)
 	else:
-		Ui.place(Ui.label(join, "ولا اختار روم:", 13, Ui.MUTED), 1, 0, -20, 112, 340, 20)
+		Ui.place(Ui.label(join, "ولا اختار روم:", 13, Ui.MUTED), 1, 0, -20, 120, 340, 20)
 		_rooms_box = VBoxContainer.new()
 		_rooms_box.add_theme_constant_override("separation", 6)
 		join.add_child(_rooms_box)
-		Ui.place(_rooms_box, 0.5, 0, 0, 136, 344, 64)
+		_rooms_box.anchor_right = 1
+		_rooms_box.offset_left = 14
+		_rooms_box.offset_right = -14
+		_rooms_box.offset_top = 146
+		_rooms_box.offset_bottom = 230
 		Net.start_looking()
 		_refresh_rooms(do_join)
 
-	if message != "":
-		Ui.place(Ui.label(root, message, 14, Ui.RED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 70, 600, 24)
+
+## A text box in the game's look.
+func _field(parent: Control, text: String, max_len: int, size: int) -> LineEdit:
+	var e := LineEdit.new()
+	e.text = text
+	e.max_length = max_len
+	e.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	e.add_theme_font_size_override("font_size", size)
+	e.add_theme_color_override("font_color", Ui.TEXT)
+	e.add_theme_color_override("font_placeholder_color", Ui.MUTED)
+	e.add_theme_stylebox_override("normal", Ui.style(Ui.PANEL_2, 8, 1, Ui.LINE))
+	e.add_theme_stylebox_override("focus", Ui.style(Ui.PANEL_2, 8, 2, Ui.ACCENT))
+	parent.add_child(e)
+	return e
 
 
 ## The rooms seen on the Wi-Fi, refreshed every second while this screen is open.
@@ -299,59 +374,92 @@ func show_lobby() -> void:
 	var root := _new_screen()
 	_on_lobby = true
 	var host := Net.is_host()
-	Ui.place(Ui.button(root, "خرج", Ui.PANEL, Ui.TEXT, 14, show_room_menu.bind("")), 1, 0, -28, 18, 80, 44)
+	_top(root, "", "خرج", show_room_menu.bind(""))
+	# the code, big, in the middle
+	var code_text := ""
 	var title := "راك في الروم"
-	if host and Net.online:
-		title = "كود الروم: %s" % Net.room_code()
+	if host and (Net.online or Net.local_ip() != ""):
+		code_text = str(Net.room_code())
+		title = "كود الروم"
 	elif host:
-		title = "كود الروم: %s" % Net.room_code() if Net.local_ip() != "" else "ما راكش في الويفي!"
-	Ui.place(Ui.label(root, title, 22, Ui.TEXT), 1, 0, -122, 18, 320, 44)
-	Ui.place(Ui.label(root, Net.mode_name(), 18, Ui.ACCENT, HORIZONTAL_ALIGNMENT_LEFT), 0, 0, 28, 18, 360, 44)
+		title = "ما راكش في الويفي!"
+	Ui.place(Ui.label(root, title, 12 if code_text != "" else 20, Ui.MUTED if code_text != "" else Ui.TEXT,
+			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 6 if code_text != "" else 14, 300, 20 if code_text != "" else 40)
+	if code_text != "":
+		Ui.place(Ui.title(root, code_text, 34, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 20, 300, 44)
+	Ui.place(Ui.label(root, Net.mode_name(), 15, Ui.LASER, HORIZONTAL_ALIGNMENT_LEFT), 0, 0, 20, 12, 260, 42)
 
 	# the two teams; the room maker taps a player to move them
 	for team in 2:
-		var col := Ui.box(root, Ui.PANEL, 14)
-		Ui.place(col, 1 - team, 0, -28 if team == 0 else 28, 76, 250, 220)
-		Ui.place(Ui.label(col, "الفريق %s" % ["أ", "ب"][team], 16, Ui.MUTED), 1, 0, -16, 10, 200, 26)
+		var tc: Color = Ui.TEAM_A if team == 0 else Ui.TEAM_B
+		var col := Ui.box(root, Ui.PANEL, 12, 1, Ui.LINE)
+		Ui.place(col, 1 - team, 0, -20 if team == 0 else 20, 72, 260, 240)
+		Ui.place(Ui.box(col, tc, 0), 1, 0, -12, 0, 90, 3)
+		Ui.place(Ui.title(col, "الفريق %s" % ["أ", "ب"][team], 17, tc), 1, 0, -16, 8, 200, 28)
 		var list := VBoxContainer.new()
 		list.add_theme_constant_override("separation", 6)
 		col.add_child(list)
-		Ui.place(list, 0.5, 0, 0, 44, 220, 170)
+		Ui.place(list, 0.5, 0, 0, 42, 232, 190)
+		var n := 0
 		for id in Net.players:
 			var p: Dictionary = Net.players[id]
 			if int(p.team) != team:
 				continue
 			var label := str(p.name) + (" (انت)" if id == Net.my_id() else "")
-			var b := Ui.button(list, label, Ui.LINE, Ui.TEXT, 14, Net.switch_team.bind(id) if host else Callable())
-			b.custom_minimum_size = Vector2(0, 34)
-	Ui.place(Ui.label(root, "صاحب الروم يضغط على لاعب باش يبدّلو فريق" if host else "", 12, Ui.MUTED,
-			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 80, 260, 20)
+			var b := Ui.button(list, label, Color(tc, 0.16), Ui.TEXT, 14, Net.switch_team.bind(id) if host else Callable(), 6)
+			b.alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			b.custom_minimum_size = Vector2(0, 41)
+			var bar := Ui.box(b, tc, 0)
+			Ui.place(bar, 1, 0, 0, 0, 4, 41)
+			for st in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
+				(b.get_theme_stylebox(st) as StyleBoxFlat).content_margin_right = 14
+			n += 1
+		for i in range(n, 4):
+			var empty := Control.new()
+			empty.custom_minimum_size = Vector2(0, 41)
+			empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			empty.draw.connect(_dashed.bind(empty))
+			list.add_child(empty)
+			Ui.fill(Ui.label(empty, "فارغ", 13, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER))
 
-	# obstacles, chosen before the game
-	var mid := Ui.box(root, Ui.PANEL, 14)
-	Ui.place(mid, 0.5, 0, 0, 110, 260, 110)
-	Ui.place(Ui.label(mid, "زيد حواجز", 16, Ui.TEXT), 1, 0, -16, 12, 150, 28)
-	Ui.place(Ui.label(mid, "للبلايص المحلولة", 12, Ui.MUTED), 1, 0, -16, 40, 150, 20)
+	# the middle: obstacles, friends, QR, start
+	var mid := Ui.box(root, Ui.PANEL, 12, 1, Ui.LINE)
+	Ui.place(mid, 0.5, 0, 0, 72, 268, 70)
+	Ui.place(Ui.title(mid, "زيد حواجز", 16, Ui.TEXT), 1, 0, -14, 8, 150, 26)
+	Ui.place(Ui.label(mid, "للبلايص المحلولة · الأكبر 4 في الفريق", 11, Ui.MUTED), 1, 0, -14, 38, 220, 20)
 	if host:
-		_switch(mid, 14, func(): return Net.obstacles, func(v): Net.set_obstacles(v))
+		_switch(mid, 18, func(): return Net.obstacles, func(v): Net.set_obstacles(v))
 	else:
-		Ui.place(Ui.label(mid, "إيه" if Net.obstacles else "لا", 15, Ui.ACCENT, HORIZONTAL_ALIGNMENT_LEFT), 0, 0, 16, 14, 60, 28)
-	Ui.place(Ui.label(mid, "الأكبر: 4 في الفريق", 12, Ui.MUTED), 1, 0, -16, 72, 200, 20)
+		Ui.place(Ui.title(mid, "إيه" if Net.obstacles else "لا", 15, Ui.ACCENT, HORIZONTAL_ALIGNMENT_LEFT), 0, 0, 16, 18, 60, 28)
 	var link := room_link()
 	var has_invite := Net.online and Online.room_code != ""
+	var has_qr := host and link != ""
 	if has_invite:
-		Ui.place(Ui.button(root, "اعرض صحابك", Ui.LINE, Ui.TEXT, 14, _invite_panel), 0.5, 0, 67, 230, 126, 42)
-	if host and link != "":
-		Ui.place(Ui.button(root, "QR تاع الروم", Ui.LINE, Ui.TEXT, 14, _show_qr.bind(link)),
-				0.5, 0, -67 if has_invite else 0, 230, 126 if has_invite else 260, 42)
+		Ui.place(Ui.button(root, "اعرض صحابك", Ui.PANEL_2, Ui.TEXT, 14, _invite_panel, 8),
+				0.5, 0, 68 if has_qr else 0, 152, 130 if has_qr else 268, 44)
+	if has_qr:
+		var qb := Ui.button(root, "QR تاع الروم", Ui.PANEL_2, Ui.TEXT, 14, _show_qr.bind(link), 8)
+		Ui.paint(qb, Ui.PANEL_2, 8, 1, Ui.LASER)
+		Ui.place(qb, 0.5, 0, -68 if has_invite else 0, 152, 130 if has_invite else 268, 44)
+	if host:
+		Ui.place(Ui.label(root, "صاحب الروم يضغط على لاعب باش يبدّلو فريق", 11, Ui.MUTED,
+				HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 202, 268, 18)
 
 	var why := Net.can_start()
 	if host:
-		var start := Ui.button(root, "ابدا الجولة", Ui.ACCENT, Ui.ON_ACCENT, 17, Net.start_match)
+		var start := Ui.button(root, "ابدا الجولة", Ui.ACCENT, Ui.ON_ACCENT, 22, Net.start_match, 12)
 		start.disabled = why != ""
-		Ui.place(start, 0.5, 1, 0, -60, 260, 48)
-	Ui.place(Ui.label(root, why if why != "" else ("" if host else "نستناو صاحب الروم يبدا"), 13, Ui.MUTED,
-			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 1, 0, -20, 500, 24)
+		Ui.place(start, 0.5, 0, 0, 226, 268, 62)
+	Ui.place(Ui.label(root, why if why != "" else ("" if host else "نستناو صاحب الروم يبدا"), 12, Ui.MUTED,
+			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 292 if host else 240, 300, 22)
+
+
+## A dashed outline (an empty place in a team).
+func _dashed(c: Control) -> void:
+	var r := Rect2(Vector2(1, 1), c.size - Vector2(2, 2))
+	var pts := [r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)]
+	for i in 4:
+		c.draw_dashed_line(pts[i], pts[(i + 1) % 4], Ui.LINE, 1.5, 6.0)
 
 
 # ---------------- joining with a QR code ----------------
@@ -374,21 +482,41 @@ func _show_qr(link: String) -> void:
 	if img == null:
 		return
 	var dim := ColorRect.new()
-	dim.color = Color(0, 0, 0, 0.7)
+	dim.color = Color(0, 0, 0, 0.75)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	_menu.add_child(Ui.fill(dim))
-	var card := Ui.box(dim, Ui.PANEL, 16)
-	Ui.place(card, 0.5, 0.5, 0, 0, 300, 360)
+	var card := Ui.box(dim, Ui.PANEL, 12, 1, Ui.LINE)
+	Ui.place(card, 0.5, 0.5, 0, 0, 520, 340)
+	Ui.accent_bar(card)
+	# the code on a light square with amber corners
+	var paper := Ui.box(card, Ui.TEXT, 6)
+	Ui.place(paper, 0, 0.5, 24, 0, 270, 270)
+	paper.draw.connect(func():
+		var s := paper.size
+		var a := Ui.ACCENT
+		var L := 26.0
+		var w := 4.0
+		for c in [Vector2(-6, -6), Vector2(s.x + 6, -6), Vector2(-6, s.y + 6), Vector2(s.x + 6, s.y + 6)]:
+			var dx := L if c.x < 0 else -L
+			var dy := L if c.y < 0 else -L
+			paper.draw_line(c, c + Vector2(dx, 0), a, w)
+			paper.draw_line(c, c + Vector2(0, dy), a, w))
 	var tex := TextureRect.new()
 	tex.texture = ImageTexture.create_from_image(img)
 	tex.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	card.add_child(tex)
-	Ui.place(tex, 0.5, 0, 0, 16, 240, 240)
-	Ui.place(Ui.label(card, "صحابك يضغطو \"سكاني QR\" ويسكانيو هذا", 13, Ui.MUTED,
-			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 262, 280, 22)
-	Ui.place(Ui.button(card, "سكّر", Ui.LINE, Ui.TEXT, 14, dim.queue_free), 0.5, 1, 0, -14, 120, 40)
+	paper.add_child(tex)
+	Ui.place(tex, 0.5, 0.5, 0, 0, 246, 246)
+	Ui.place(Ui.title(card, "QR تاع الروم", 22, Ui.TEXT), 1, 0, -22, 22, 190, 34)
+	var room_code := str(Net.room_code())
+	if room_code.is_valid_int():
+		Ui.place(Ui.label(card, "كود الروم", 12, Ui.MUTED), 1, 0, -22, 84, 190, 20)
+		Ui.place(Ui.title(card, room_code, 40, Ui.ACCENT), 1, 0, -22, 104, 190, 56)
+	var hint := Ui.label(card, "صحابك يضغطو \"سكاني QR\" ويسكانيو هذا", 13, Ui.MUTED)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	Ui.place(hint, 1, 0, -22, 172, 190, 50)
+	Ui.place(Ui.button(card, "سكّر", Ui.PANEL_2, Ui.TEXT, 15, dim.queue_free, 8), 1, 1, -22, -24, 120, 44)
 
 
 ## A QR code was read: get into that room.
@@ -460,8 +588,7 @@ func _start_match(info: Dictionary) -> void:
 func show_settings() -> void:
 	var root := _new_screen()
 
-	Ui.place(Ui.button(root, "رجوع", Ui.PANEL, Ui.TEXT, 14, show_home), 1, 0, -28, 18, 80, 44)
-	Ui.place(Ui.label(root, "الإعدادات", 22, Ui.TEXT), 1, 0, -122, 18, 300, 44)
+	_top(root, "الإعدادات", "رجوع", show_home)
 	Ui.place(Ui.button(root, "التحكم (بلايص الأزرار)", Ui.ACCENT, Ui.ON_ACCENT, 14, show_controls), 0, 0, 28, 18, 210, 44)
 
 	# right panel: performance
@@ -528,7 +655,7 @@ func _note(panel: Control, text: String, y: float) -> void:
 
 
 func _value(panel: Control, v: int, y: float) -> Label:
-	var l := Ui.label(panel, str(v), 15, Ui.TEXT, HORIZONTAL_ALIGNMENT_LEFT)
+	var l := Ui.title(panel, str(v), 15, Ui.TEXT, HORIZONTAL_ALIGNMENT_LEFT)
 	Ui.place(l, 0, 0, 16, y, 60, 28)
 	return l
 
@@ -566,15 +693,15 @@ func _circle_texture(d: int, color: Color) -> Texture2D:
 	return ImageTexture.create_from_image(img)
 
 
-## An on/off switch: orange with the knob on the left when on.
+## An on/off switch: amber with the knob on the left when on.
 func _switch(panel: Control, y: float, get_value: Callable, set_value: Callable) -> void:
-	var b := Ui.button(panel, "", Ui.LINE, Ui.TEXT, 12, Callable(), 15)
+	var b := Ui.button(panel, "", Ui.LINE, Ui.TEXT, 12, Callable(), 4)
 	Ui.place(b, 0, 0, 16, y, 56, 30)
 	var knob := Ui.box(b, Ui.MUTED, Ui.ROUND)
 	var draw := func():
 		var on: bool = get_value.call()
-		Ui.paint(b, Ui.ACCENT if on else Ui.LINE, 15)
-		knob.add_theme_stylebox_override("panel", Ui.style(Ui.ON_ACCENT if on else Ui.MUTED, Ui.ROUND))
+		Ui.paint(b, Ui.ACCENT if on else Ui.LINE, 4)
+		knob.add_theme_stylebox_override("panel", Ui.style(Ui.ON_ACCENT if on else Ui.MUTED, 3))
 		Ui.place(knob, 0.0 if on else 1.0, 0.5, 4.0 if on else -4.0, 0, 22, 22)
 	b.pressed.connect(func():
 		Sfx.play(Sfx.click, 0.5)
@@ -717,24 +844,47 @@ func _ctl_resize(step: float) -> void:
 func show_sign_in(message := "") -> void:
 	var root := _new_screen()
 	_on_sign_in = true
-	Ui.place(Ui.label(root, GAME_NAME, 30, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 40, 500, 44)
-	var card := Ui.box(root, Ui.PANEL, 16)
-	Ui.place(card, 0.5, 0.5, 0, 20, 520, 250)
-	Ui.place(Ui.label(card, "ادخل بحساب Google باش تلعب بالإنترنت:", 16, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER),
-			0.5, 0, 0, 20, 480, 26)
-	Ui.place(Ui.label(card, "الصحاب، الدعوات، والإحصائيات تاعك يتحفظو حتى إذا بدّلت التيليفون", 13, Ui.MUTED,
-			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 50, 480, 22)
-	Ui.place(Ui.button(card, "ادخل بحساب Google", Ui.ACCENT, Ui.ON_ACCENT, 17, func():
+	# left: the logo, big
+	var brand := Ui.box(root, Ui.PANEL, 12, 1, Ui.LINE)
+	brand.anchor_bottom = 1
+	brand.offset_left = 20
+	brand.offset_top = 20
+	brand.offset_right = 380
+	brand.offset_bottom = -20
+	Ui.accent_bar(brand)
+	var shield := Logo.new()
+	brand.add_child(shield)
+	Ui.place(shield, 0.5, 0.5, 0, -62, 110, 122)
+	var word := Logo.new()
+	word.wordmark = true
+	word.word_size = 42
+	brand.add_child(word)
+	Ui.place(word, 0.5, 0.5, 0, 34, 340, 56)
+	Ui.place(Ui.title(brand, "الواقع هو الساحة", 20, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0.5, 0, 82, 340, 30)
+
+	# right: the words and the buttons
+	var side := Control.new()
+	root.add_child(side)
+	side.anchor_right = 1
+	side.anchor_bottom = 1
+	side.offset_left = 400
+	side.offset_right = -24
+	side.offset_top = 20
+	side.offset_bottom = -20
+	Ui.place(Ui.title(side, "ادخل بحساب Google باش تلعب بالإنترنت:", 20, Ui.TEXT), 1, 0, 0, 40, 420, 34)
+	var why := Ui.label(side, "الصحاب، الدعوات، والإحصائيات تاعك يتحفظو حتى إذا بدّلت التيليفون", 14, Ui.MUTED)
+	why.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	Ui.place(why, 1, 0, 0, 80, 400, 44)
+	Ui.place(Ui.button(side, "ادخل بحساب Google", Ui.ACCENT, Ui.ON_ACCENT, 19, func():
 		show_sign_in("راه يحل حساب Google…")
-		Online.sign_in_with_google()), 0.5, 0, 0, 92, 300, 50)
-	Ui.place(Ui.button(card, "العب بلا حساب", Ui.LINE, Ui.TEXT, 14, func():
+		Online.sign_in_with_google(), 10), 1, 0, 0, 140, 360, 58)
+	Ui.place(Ui.button(side, "العب بلا حساب", Ui.PANEL_2, Ui.TEXT, 15, func():
 		Settings.account = "none"
 		Settings.save()
-		show_home()), 0.5, 0, 0, 158, 300, 42)
-	Ui.place(Ui.label(card, "بلا حساب: التدريب برك", 12, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER),
-			0.5, 0, 0, 208, 480, 20)
+		show_home(), 8), 1, 0, 0, 210, 360, 46)
+	Ui.place(Ui.label(side, "بلا حساب: التدريب برك", 12, Ui.MUTED), 1, 0, 0, 262, 360, 20)
 	if message != "":
-		Ui.place(Ui.label(root, message, 14, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 1, 0, -24, 640, 24)
+		Ui.place(Ui.label(side, message, 14, Ui.ACCENT), 1, 1, 0, -6, 420, 24)
 
 
 ## A small card: you need an account for this, with the button.
@@ -750,8 +900,7 @@ func _need_account(parent: Control, text: String) -> void:
 func show_profile() -> void:
 	var root := _new_screen()
 	_on_profile = true
-	Ui.place(Ui.button(root, "رجوع", Ui.PANEL, Ui.TEXT, 14, show_home), 1, 0, -28, 18, 80, 44)
-	Ui.place(Ui.label(root, "البروفايل والصحاب", 22, Ui.TEXT), 1, 0, -122, 18, 320, 44)
+	_top(root, "البروفايل والصحاب", "رجوع", show_home)
 	if Online.accounts_on() and not Online.signed_in_now():
 		_need_account(root, "باش تزيد صحاب وتحفظ الإحصائيات، ادخل بحساب Google")
 		return
@@ -766,7 +915,7 @@ func show_profile() -> void:
 	Ui.place(me, 1, 1, -28, -20, 300, 290)
 	_heading(me, "انت")
 	Ui.place(Ui.label(me, "الـ ID تاعك", 13, Ui.MUTED), 1, 0, -16, 40, 200, 22)
-	Ui.place(Ui.label(me, Online.my_id, 30, Ui.ACCENT, HORIZONTAL_ALIGNMENT_LEFT), 0, 0, 90, 34, 180, 40)
+	Ui.place(Ui.title(me, Online.my_id, 30, Ui.ACCENT, HORIZONTAL_ALIGNMENT_LEFT), 0, 0, 90, 34, 180, 40)
 	Ui.place(Ui.button(me, "انسخ", Ui.LINE, Ui.TEXT, 13, func():
 		DisplayServer.clipboard_set(Online.my_id)
 		_toast("تنسخ الـ ID، ابعثو لصاحبك")), 0, 0, 14, 38, 70, 34)
@@ -793,7 +942,7 @@ func show_profile() -> void:
 	for i in lines.size():
 		var cell := Ui.box(me, Ui.LINE, 10)
 		Ui.place(cell, 1, 0, -14 - i * 92, 146, 86, 70)
-		Ui.place(Ui.label(cell, str(int(lines[i][1])), 24, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 6, 86, 34)
+		Ui.place(Ui.title(cell, str(int(lines[i][1])), 24, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 6, 86, 34)
 		Ui.place(Ui.label(cell, lines[i][0], 12, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 40, 86, 22)
 	Ui.place(Ui.label(me, "يتحسبو في الروم", 11, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 220, 260, 20)
 	if Online.signed_in_now():
@@ -893,7 +1042,7 @@ func _toast(text: String) -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 30
 	add_child(layer)
-	var b := Ui.box(layer, Color(0.09, 0.11, 0.13, 0.95), 12, 1, Ui.LINE)
+	var b := Ui.box(layer, Color(Ui.PANEL_2, 0.96), 10, 1, Ui.LINE)
 	Ui.place(b, 0.5, 1, 0, -70, 520, 44)
 	Ui.fill(Ui.label(b, text, 14, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER))
 	get_tree().create_timer(2.5).timeout.connect(layer.queue_free)
@@ -909,7 +1058,7 @@ func _invite_panel() -> void:
 	layer.add_child(Ui.fill(dim))
 	var card := Ui.box(dim, Ui.PANEL, 16)
 	Ui.place(card, 0.5, 0.5, 0, 0, 460, 300)
-	Ui.place(Ui.label(card, "اعرض صحابك للروم", 18, Ui.TEXT), 1, 0, -20, 14, 300, 30)
+	Ui.place(Ui.title(card, "اعرض صحابك للروم", 18, Ui.TEXT), 1, 0, -20, 14, 300, 30)
 	Ui.place(Ui.button(card, "سكّر", Ui.LINE, Ui.TEXT, 13, func(): layer.queue_free()), 0, 0, 14, 12, 80, 34)
 	var list := VBoxContainer.new()
 	list.add_theme_constant_override("separation", 6)

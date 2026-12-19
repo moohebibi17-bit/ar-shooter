@@ -2,16 +2,21 @@
 class_name Ui
 extends RefCounted
 
-const BG := Color("#0E1114")
-const PANEL := Color("#171C21")
-const LINE := Color("#262D34")
-const ACCENT := Color("#FF8A3D")
-const ON_ACCENT := Color("#1A0E05")
-const TEXT := Color("#E8ECEF")
-const MUTED := Color("#9AA6B2")
-const GREEN := Color("#4CC38A")
-const RED := Color("#FF5A4E")
-const GLASS := Color(0.055, 0.067, 0.078, 0.72)
+const BG := Color("#0B0E0D")
+const PANEL := Color("#141A17")
+const PANEL_2 := Color("#1C2420")
+const LINE := Color("#2B3530")
+const ACCENT := Color("#F5B82E")
+const ON_ACCENT := Color("#1A1203")
+const TEXT := Color("#ECEFE9")
+const MUTED := Color("#9BA79F")
+const GREEN := Color("#5BD08A")
+const RED := Color("#FF5D4F")
+const LASER := Color("#3FD0E8")
+const TEAM_A := Color("#4DA3FF")
+const TEAM_B := Color("#FF7A2F")
+const GRID := Color("#18201C")
+const GLASS := Color(0.043, 0.055, 0.051, 0.72)
 const ROUND := 999  # corner radius that makes a circle
 
 
@@ -37,7 +42,16 @@ static func fill(c: Control) -> Control:
 static func style(color: Color, radius := 10, border := 0, border_color := Color.WHITE) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = color
-	s.set_corner_radius_all(radius)
+	if radius >= ROUND:
+		s.set_corner_radius_all(radius)
+	else:
+		# cut corners: top-left and bottom-right cut, the other two nearly square
+		var cut := clampi(radius, 8, 12) if radius > 4 else radius
+		s.corner_radius_top_left = cut
+		s.corner_radius_bottom_right = cut
+		s.corner_radius_top_right = mini(radius, 2)
+		s.corner_radius_bottom_left = mini(radius, 2)
+		s.corner_detail = 1
 	s.set_border_width_all(border)
 	s.border_color = border_color
 	s.anti_aliasing = true
@@ -51,6 +65,56 @@ static func box(parent: Node, color: Color, radius := 10, border := 0, border_co
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(p)
 	return p
+
+
+static var _head: FontVariation
+static var _body: Font
+
+## Changa, heavy: titles, buttons and numbers.
+static func head_font() -> Font:
+	if _head == null:
+		_head = FontVariation.new()
+		_head.base_font = load("res://fonts/Changa.ttf")
+		_head.variation_opentype = {TextServerManager.get_primary_interface().name_to_tag("wght"): 700}
+	return _head
+
+
+static func body_font() -> Font:
+	if _body == null:
+		_body = load("res://fonts/Almarai-Bold.ttf")
+	return _body
+
+
+## A label in Changa (titles and numbers).
+static func title(parent: Node, text: String, size: int, color: Color,
+		align := HORIZONTAL_ALIGNMENT_RIGHT) -> Label:
+	var l := label(parent, text, size, color, align)
+	l.add_theme_font_override("font", head_font())
+	return l
+
+
+## A thin amber bar at the top right of a card.
+static func accent_bar(card: Control, w := 110.0) -> void:
+	place(box(card, ACCENT, 0), 1, 0, -12, 0, w, 3)
+
+
+## The faint grid behind the screens.
+static func grid(parent: Control, step := 36.0) -> Control:
+	var g := Control.new()
+	g.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	g.draw.connect(func():
+		var sz := g.size
+		var x := 0.0
+		while x < sz.x:
+			g.draw_line(Vector2(x, 0), Vector2(x, sz.y), GRID, 1.0)
+			x += step
+		var y := 0.0
+		while y < sz.y:
+			g.draw_line(Vector2(0, y), Vector2(sz.x, y), GRID, 1.0)
+			y += step)
+	g.resized.connect(g.queue_redraw)
+	parent.add_child(fill(g))
+	return g
 
 
 static func label(parent: Node, text: String, size: int, color: Color,
@@ -72,6 +136,7 @@ static func button(parent: Node, text: String, bg: Color, fg: Color, size: int,
 	var b := Button.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_override("font", head_font())
 	b.add_theme_font_size_override("font_size", size)
 	for c in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
 		b.add_theme_color_override(c, fg)

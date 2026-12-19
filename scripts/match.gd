@@ -101,7 +101,7 @@ func _add_other(id: int, team: int) -> void:
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.no_depth_test = true
-	m.albedo_color = Color(0.3, 0.6, 1.0, 0.7) if team == my_team else Color(1.0, 0.3, 0.25, 0.8)
+	m.albedo_color = Color(Ui.TEAM_A, 0.75) if team == 0 else Color(Ui.TEAM_B, 0.8)
 	var parts := []
 	for i in 9:   # head, body, 2 upper arms, 2 forearms, 2 legs, a hip bar
 		var mi := MeshInstance3D.new()
