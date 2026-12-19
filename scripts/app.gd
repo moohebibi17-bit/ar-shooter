@@ -65,8 +65,12 @@ func show_home() -> void:
 	# a new build is out: offer it at the top
 	if Updater.available():
 		var bar := Ui.button(root, "كاين تحديث جديد (نسخة %d) · اضغط باش تحمّلو" % Updater.latest,
-				Ui.GREEN, Ui.ON_ACCENT, 14, Updater.download)
-		Ui.place(bar, 0.5, 0, 0, 66, 360, 36)
+				Ui.GREEN, Ui.ON_ACCENT, 14, Callable(), 10)
+		bar.pressed.connect(func():
+			Sfx.play(Sfx.click, 0.5)
+			Updater.download()
+			bar.text = "راه يتحمّل... كي يكمل، افتحو وثبّتو")
+		Ui.place(bar, 0.5, 0, 0, 66, 380, 36)
 
 
 func start_training() -> void:
