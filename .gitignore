@@ -1,27 +1,10 @@
-# Unity generates these; they don't belong in git
-/[Ll]ibrary/
-/[Tt]emp/
-/[Oo]bj/
-/[Bb]uild/
-/[Bb]uilds/
-/[Ll]ogs/
-/[Uu]ser[Ss]ettings/
-/[Mm]emoryCaptures/
-*.csproj
-*.sln
-*.suo
-*.user
-*.pidb
-*.booproj
+# Godot makes these on its own
+.godot/
+/build/
 *.apk
 *.aab
-.vs/
-.idea/
-.DS_Store
 
-# written by the cloud build
-Assets/Resources/build.txt
-Assets/Resources/build.txt.meta
 # signing key: keep it out of git
 *.keystore
+*.jks
 SECRETS-not-in-git/
