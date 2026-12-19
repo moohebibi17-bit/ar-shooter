@@ -20,6 +20,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Use the newest Xcode (Godot 4.8 needs the iOS 26 SDK)
+        run: |
+          x=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$x" ] || x=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Using $x"
+          sudo xcode-select -s "$x"
+          xcodebuild -version
+
       - name: Get Godot and its export templates
         run: |
           base=https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION

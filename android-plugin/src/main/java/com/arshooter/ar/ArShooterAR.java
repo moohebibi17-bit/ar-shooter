@@ -14,7 +14,10 @@ import androidx.annotation.NonNull;
 import com.google.ar.core.ArCoreApk;
 import com.google.ar.core.Camera;
 import com.google.ar.core.CameraIntrinsics;
+import com.google.ar.core.CameraConfig;
+import com.google.ar.core.CameraConfigFilter;
 import com.google.ar.core.Config;
+import com.google.ar.core.Coordinates2d;
 import com.google.ar.core.Frame;
 import com.google.ar.core.Plane;
 import com.google.ar.core.Pose;
@@ -27,6 +30,8 @@ import org.godotengine.godot.plugin.UsedByGodot;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.EnumSet;
+import java.util.List;
 
 import javax.microedition.khronos.opengles.GL10;
 
@@ -45,6 +50,13 @@ public class ArShooterAR extends GodotPlugin {
 	private String status = "";
 
 	private int textureId = -1;
+	// The game's own camera texture (an ExternalTexture): ARCore draws the picture
+	// straight into it on the GPU, so nothing is copied and the picture is not late.
+	private int gameTexture = -1;
+	private int boundTexture = -1;
+	private final float[] screenUV = new float[8];   // texture spot of the screen corners: bottom-left, bottom-right, top-left, top-right
+	private float projFov = 0f;                       // what the screen shows, top to bottom, in degrees
+	private long lastStamp;
 	private int viewWidth = 1, viewHeight = 1;
 	private boolean geometryDirty = true;
 	private int sensorOrientation = 90;
@@ -122,6 +134,14 @@ public class ArShooterAR extends GodotPlugin {
 					return; // comes back in onMainResume
 				}
 				Session ns = new Session(a);
+				// a camera at 60 pictures a second, if this phone has one: smoother when you turn
+				try {
+					CameraConfigFilter filter = new CameraConfigFilter(ns)
+							.setTargetFps(EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_60));
+					List<CameraConfig> fast = ns.getSupportedCameraConfigs(filter);
+					if (!fast.isEmpty()) ns.setCameraConfig(fast.get(0));
+				} catch (Throwable ignored) {
+				}
 				Config c = new Config(ns);
 				c.setUpdateMode(Config.UpdateMode.LATEST_CAMERA_IMAGE);
 				c.setFocusMode(Config.FocusMode.AUTO);
@@ -192,7 +212,12 @@ public class ArShooterAR extends GodotPlugin {
 				GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
 				GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0);
 			}
-			s.setCameraTextureName(textureId);
+			int tex = gameTexture >= 0 ? gameTexture : textureId;
+			if (tex != boundTexture) {
+				s.setCameraTextureName(tex);
+				boundTexture = tex;
+				geometryDirty = true;
+			}
 			if (geometryDirty) {
 				s.setDisplayGeometry(displayRotation(), viewWidth, viewHeight);
 				geometryDirty = false;
@@ -218,7 +243,24 @@ public class ArShooterAR extends GodotPlugin {
 			intrinsics[2] = dims[0];
 			intrinsics[3] = dims[1];
 
-			copyImage(f);
+			if (gameTexture >= 0) {
+				// the picture is already in the game's texture: only say where the screen corners fall on it
+				if (f.hasDisplayGeometryChanged() || screenUV[0] == 0f && screenUV[2] == 0f && screenUV[4] == 0f) {
+					f.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
+							new float[] {-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f},
+							Coordinates2d.TEXTURE_NORMALIZED, screenUV);
+				}
+				float[] proj = new float[16];
+				c.getProjectionMatrix(proj, 0, 0.05f, 100f);
+				if (proj[5] > 0f) projFov = (float) Math.toDegrees(2.0 * Math.atan(1.0 / proj[5]));
+				long stamp = f.getTimestamp();
+				if (stamp != lastStamp) {
+					lastStamp = stamp;
+					frameId++;
+				}
+			} else {
+				copyImage(f);
+			}
 			findFloor(s);
 			readDepth(f);
 		} catch (Throwable t) {
@@ -295,6 +337,24 @@ public class ArShooterAR extends GodotPlugin {
 		} finally {
 			d.close();
 		}
+	}
+
+	/** The game gives its ExternalTexture's id: from now on ARCore draws the camera into it. */
+	@UsedByGodot
+	public void useTexture(int id) {
+		gameTexture = id;
+	}
+
+	/** Where the screen's corners are on the camera texture (0..1): bottom-left, bottom-right, top-left, top-right. */
+	@UsedByGodot
+	public float[] getScreenUV() {
+		return screenUV;
+	}
+
+	/** What the screen shows of the camera, top to bottom, in degrees (0 until known). */
+	@UsedByGodot
+	public float getProjectionFov() {
+		return projFov;
 	}
 
 	/** Where the phone is: x y z, then its turn as a quaternion x y z w, then tracking (2 = good). */

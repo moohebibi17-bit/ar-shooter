@@ -53,6 +53,11 @@ func update(screen: Vector2) -> void:
 		_floor_offset = lerpf(_floor_offset, -fy, 0.1)
 	pose = Transform3D(Basis(Quaternion(p[3], p[4], p[5], p[6]).normalized()),
 			Vector3(p[0], p[1] + _floor_offset, p[2]))
+	# ARCore says exactly how much of the camera the screen shows (when it draws into our texture)
+	var pf: float = plugin.getProjectionFov()
+	if pf > 1.0:
+		base_fov = pf
+		return
 	var k: PackedFloat32Array = plugin.getIntrinsics()
 	if k.size() == 4 and k[1] > 0.0 and k[2] > 0.0:
 		# the picture fills the screen and the rest is cut: see how much of its height shows

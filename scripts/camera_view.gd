@@ -37,6 +37,27 @@ void fragment() {
 }
 """
 
+## With ARCore: ARCore draws the camera straight into an ExternalTexture on the GPU
+## (no copy, no delay). bl/br/tl/tr say where the screen's corners fall on it.
+const OES_SHADER := """
+shader_type canvas_item;
+uniform samplerExternalOES cam;
+uniform vec2 bl = vec2(0.0, 1.0);
+uniform vec2 br = vec2(1.0, 1.0);
+uniform vec2 tl = vec2(0.0, 0.0);
+uniform vec2 tr = vec2(1.0, 0.0);
+uniform float zoom = 1.0;
+uniform int colors = 0;
+
+void fragment() {
+	vec2 p = (UV - 0.5) / zoom + 0.5;
+	vec2 q = mix(mix(tl, tr, p.x), mix(bl, br, p.x), p.y);
+	vec3 c = texture(cam, q).rgb;
+	if (colors == 2) c = vec3(dot(c, vec3(0.299, 0.587, 0.114)));
+	COLOR = vec4(c, 1.0);
+}
+"""
+
 ## Picture height wanted for each camera quality: low, medium, high.
 const HEIGHTS := [480, 720, 1080]
 
@@ -54,6 +75,11 @@ var _info: Label
 var _info_next := 0.0
 var _y_tex: CameraTexture
 var _uv_tex: CameraTexture
+var _oes: ExternalTexture
+var _oes_mat: ShaderMaterial
+var _oes_on := false
+var _oes_wait := 0.0
+var _corners := PackedFloat32Array()
 
 
 func _ready() -> void:
@@ -85,6 +111,8 @@ func use_plain_camera() -> void:
 
 func set_zoom(z: float) -> void:
 	_mat.set_shader_parameter("zoom", z)
+	if _oes_mat != null:
+		_oes_mat.set_shader_parameter("zoom", z)
 
 
 func _on_permission(permission: String, granted: bool) -> void:
@@ -101,6 +129,14 @@ func _start() -> void:
 		tracker.start()
 		_mat.set_shader_parameter("rgb_mode", false)
 		apply_rotation()
+		# the fast way: ARCore draws into our texture on the GPU
+		_oes = ExternalTexture.new()
+		_oes.size = Vector2(1920, 1080)
+		_oes_mat = ShaderMaterial.new()
+		_oes_mat.shader = Shader.new()
+		_oes_mat.shader.code = OES_SHADER
+		_oes_mat.set_shader_parameter("cam", _oes)
+		_oes_wait = 0.0
 		status_changed.emit("")
 		return
 	CameraServer.monitoring_feeds = true
@@ -169,6 +205,8 @@ func _pick_format() -> Vector2:
 func apply_rotation() -> void:
 	_mat.set_shader_parameter("rot", posmod(_auto_rot + Settings.camera_rotation, 4))
 	_mat.set_shader_parameter("colors", Settings.camera_colors)
+	if _oes_mat != null:
+		_oes_mat.set_shader_parameter("colors", Settings.camera_colors)
 
 
 func _process(_delta: float) -> void:
@@ -180,7 +218,7 @@ func _process(_delta: float) -> void:
 	if tracker != null and tracker.running and now >= _info_next:
 		_info_next = now + 2.0
 		var st: String = tracker.status()
-		_info.text = "ARCore %s · %s · ارض %s · عمق %.1f" % [st, "يتبع" if tracker.tracking else "يحوّس",
+		_info.text = ("GPU · " if _oes_on else "") + "ARCore %s · %s · ارض %s · عمق %.1f" % [st, "يتبع" if tracker.tracking else "يحوّس",
 				"لقاها" if tracker.floor_found else "-", tracker.center_depth()]
 	if feed != null and now >= _info_next:
 		_info_next = now + 2.0
@@ -191,6 +229,24 @@ func _process(_delta: float) -> void:
 ## Puts the newest ARCore picture on screen.
 func _update_ar_picture() -> void:
 	var p: Object = tracker.plugin
+	if _oes != null and not _oes_on and _oes_wait < 2.0:
+		# hand our texture to ARCore once Godot has made it; if it never comes, copy pictures instead
+		_oes_wait += get_process_delta_time()
+		var tid := _oes.get_external_texture_id()
+		if tid != 0:
+			p.useTexture(tid)
+			_oes_on = true
+			_rect.material = _oes_mat
+		return
+	if _oes_on:
+		var c: PackedFloat32Array = p.getScreenUV()
+		if c.size() == 8 and c != _corners and (c[0] != 0.0 or c[2] != 0.0 or c[4] != 0.0):
+			_corners = c
+			_oes_mat.set_shader_parameter("bl", Vector2(c[0], c[1]))
+			_oes_mat.set_shader_parameter("br", Vector2(c[2], c[3]))
+			_oes_mat.set_shader_parameter("tl", Vector2(c[4], c[5]))
+			_oes_mat.set_shader_parameter("tr", Vector2(c[6], c[7]))
+		return
 	var id: int = p.getFrameId()
 	if id == _last_frame or id == 0:
 		return
