@@ -473,6 +473,7 @@ var _ctl_items := {}      # id -> Panel
 var _ctl_selected := ""
 var _ctl_layout := {}     # being edited; saved with the save button
 var _ctl_info: Label
+var _ctl_grab := Vector2.ZERO   # where on the button the finger took it
 
 
 ## Drag each button where you like it; tap one to choose it, then make it bigger or smaller.
@@ -561,17 +562,28 @@ func _ctl_draw() -> void:
 		_ctl_info.text = "%s · الحجم \u2066%d%%\u2069" % [Settings.BUTTONS[_ctl_selected][2], roundi(_ctl_layout[_ctl_selected][2] * 100)]
 
 
+## The button follows the spot under the finger (not how far it moved), so it
+## always goes the same way as the finger.
 func _ctl_input(event: InputEvent, id: String) -> void:
-	if event is InputEventMouseButton and event.pressed:
+	var p: Panel = _ctl_items[id]
+	var pressed: bool = (event is InputEventMouseButton or event is InputEventScreenTouch) and event.pressed
+	var moved: bool = (event is InputEventMouseMotion and event.button_mask != 0) or event is InputEventScreenDrag
+	if not pressed and not moved:
+		return
+	var on_screen: Vector2 = p.get_global_transform_with_canvas() * event.position   # finger, in screen points
+	var center: Vector2 = p.get_global_transform_with_canvas() * (p.size / 2.0)
+	if pressed:
 		_ctl_selected = id
+		_ctl_grab = on_screen - center
 		_ctl_draw()
-	elif event is InputEventMouseMotion and event.button_mask != 0:
-		var vs := get_viewport().get_visible_rect().size
-		var v: Array = _ctl_layout[id]
-		v[0] = clampf(v[0] + event.relative.x / vs.x, 0.03, 0.97)
-		v[1] = clampf(v[1] + event.relative.y / vs.y, 0.05, 0.95)
-		_ctl_selected = id
-		_ctl_draw()
+		return
+	var vs := get_viewport().get_visible_rect().size
+	var c := on_screen - _ctl_grab
+	var v: Array = _ctl_layout[id]
+	v[0] = clampf(c.x / vs.x, 0.03, 0.97)
+	v[1] = clampf(c.y / vs.y, 0.05, 0.95)
+	_ctl_selected = id
+	_ctl_draw()
 
 
 func _ctl_resize(step: float) -> void:
