@@ -9,6 +9,7 @@ shader_type canvas_item;
 uniform sampler2D y_tex : filter_linear;
 uniform sampler2D uv_tex : filter_linear;
 uniform bool rgb_mode = false;
+uniform int colors = 0;          // 0 normal, 1 blue and red swapped, 2 black and white
 uniform int rot = 0;            // quarter turns, clockwise
 uniform vec2 img_size = vec2(640.0, 480.0);
 uniform vec2 screen_size = vec2(844.0, 390.0);
@@ -27,6 +28,8 @@ void fragment() {
 	} else {
 		float y = texture(y_tex, q).r;
 		vec2 c = texture(uv_tex, q).rg - vec2(0.5);
+		if (colors == 1) c = c.yx;
+		if (colors == 2) c = vec2(0.0);
 		COLOR = vec4(y + 1.402 * c.y, y - 0.344136 * c.x - 0.714136 * c.y, y + 1.772 * c.x, 1.0);
 	}
 }
@@ -39,6 +42,11 @@ var feed: CameraFeed
 var _rect: ColorRect
 var _mat: ShaderMaterial
 var _auto_rot := 0
+var _format_name := ""
+var _info: Label
+var _info_next := 0.0
+var _y_tex: CameraTexture
+var _uv_tex: CameraTexture
 
 
 func _ready() -> void:
@@ -50,6 +58,10 @@ func _ready() -> void:
 	_mat.shader = Shader.new()
 	_mat.shader.code = SHADER
 	add_child(Ui.fill(_rect))
+	# small line at the bottom with what the camera sends: helps to fix a wrong picture
+	_info = Ui.label(self, "", 10, Color(1, 1, 1, 0.6), HORIZONTAL_ALIGNMENT_LEFT)
+	_info.z_index = 100
+	Ui.place(_info, 0, 1, 8, -2, 600, 14)
 	if OS.get_name() == "Android" and not OS.request_permission("CAMERA"):
 		status_changed.emit.call_deferred("اسمح للعبة باش تستعمل الكاميرا")
 		get_tree().on_request_permissions_result.connect(_on_permission)
@@ -93,6 +105,8 @@ func _start() -> void:
 	var uv_tex := CameraTexture.new()
 	uv_tex.camera_feed_id = feed.get_id()
 	uv_tex.which_feed = CameraServer.FEED_CBCR_IMAGE
+	_y_tex = y_tex
+	_uv_tex = uv_tex
 	_mat.set_shader_parameter("y_tex", y_tex)
 	_mat.set_shader_parameter("uv_tex", uv_tex)
 	_mat.set_shader_parameter("rgb_mode", feed.get_datatype() == CameraFeed.FEED_RGB)
@@ -123,17 +137,39 @@ func _pick_format() -> Vector2:
 	if best < 0:
 		return Vector2(640, 480)
 	feed.set_format(best, {})
+	_format_name = "%sx%s %s" % [formats[best].width, formats[best].height, formats[best].get("format", "")]
 	return Vector2(int(formats[best].width), int(formats[best].height))
 
 
-## Turns the picture by the automatic amount plus the player's fix from the settings.
+## Turns the picture by the automatic amount plus the player's fixes from the settings.
 func apply_rotation() -> void:
 	_mat.set_shader_parameter("rot", posmod(_auto_rot + Settings.camera_rotation, 4))
+	_mat.set_shader_parameter("colors", Settings.camera_colors)
 
 
 func _process(_delta: float) -> void:
 	if _rect.material != null:
 		_mat.set_shader_parameter("screen_size", get_viewport().get_visible_rect().size)
+	var now := Time.get_ticks_msec() / 1000.0
+	if feed != null and now >= _info_next:
+		_info_next = now + 2.0
+		_info.text = "%s · t%d · r%d+%d · c%d%s" % [_format_name, feed.get_datatype(), _auto_rot,
+				Settings.camera_rotation, Settings.camera_colors, _sample()]
+
+
+## Reads the middle of the picture (brightness, then the two color values).
+func _sample() -> String:
+	var out := ""
+	for t in [_y_tex, _uv_tex]:
+		if t == null:
+			continue
+		var img: Image = t.get_image()
+		if img == null or img.is_empty():
+			out += " · -"
+			continue
+		var c := img.get_pixel(img.get_width() / 2, img.get_height() / 2)
+		out += " · %d,%d,%d" % [c.r8, c.g8, c.b8]
+	return out
 
 
 func _exit_tree() -> void:

@@ -302,17 +302,20 @@ func _role_at(pos: Vector2) -> String:
 
 
 func _input(event: InputEvent) -> void:
+	# A finger lifting is always counted, even on the pause screen, so the gun never keeps firing.
+	if event is InputEventScreenTouch and not event.pressed:
+		touches.erase(event.index)
+		_count_fire()
+		if not (paused or over):
+			get_viewport().set_input_as_handled()
+		return
 	if paused or over:
 		return
 	if event is InputEventScreenTouch:
-		if event.pressed:
-			var role := _role_at(event.position)
-			touches[event.index] = role
-			_press(role)
-		else:
-			if touches.get(event.index, "") == "fire":
-				fire_held = maxi(0, fire_held - 1)
-			touches.erase(event.index)
+		var role := _role_at(event.position)
+		touches[event.index] = role
+		_count_fire()
+		_press(role)
 		get_viewport().set_input_as_handled()
 	elif event is InputEventScreenDrag:
 		var role: String = touches.get(event.index, "look")
@@ -321,10 +324,17 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+## How many fingers are on the fire button right now.
+func _count_fire() -> void:
+	fire_held = 0
+	for r in touches.values():
+		if r == "fire":
+			fire_held += 1
+
+
 func _press(role: String) -> void:
 	match role:
 		"fire":
-			fire_held += 1
 			if not weapon().automatic:
 				_try_fire()
 		"aim":
@@ -752,13 +762,18 @@ func _pause() -> void:
 	paused = true
 	touches.clear()
 	fire_held = 0
-	var card := _panel("وقفت اللعب", "", 284 if ar else 230)
+	var card := _panel("وقفت اللعب", "", 338 if ar else 230)
 	_panel_button(card, 60, "كمّل", Ui.ACCENT, Ui.ON_ACCENT, _resume)
 	_panel_button(card, 114, "عاود من الأول", Ui.LINE, Ui.TEXT, restart)
 	_panel_button(card, 168, "الرئيسية", Ui.LINE, Ui.TEXT, func(): quit.emit())
 	if ar:   # if the camera picture shows sideways or upside down
 		_panel_button(card, 222, "الصورة مقلوبة؟ دوّرها", Ui.LINE, Ui.TEXT, func():
 			Settings.camera_rotation = (Settings.camera_rotation + 1) % 4
+			Settings.save()
+			if camera_view != null:
+				camera_view.apply_rotation())
+		_panel_button(card, 276, "الألوان غالطين؟ بدّلهم", Ui.LINE, Ui.TEXT, func():
+			Settings.camera_colors = (Settings.camera_colors + 1) % 3
 			Settings.save()
 			if camera_view != null:
 				camera_view.apply_rotation())

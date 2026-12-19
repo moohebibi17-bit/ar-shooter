@@ -12,6 +12,7 @@ var battery_saver := true    # draws the 3D view at 75%: less heat
 var camera_quality := 1      # for the camera modes: 0 low, 1 medium, 2 high
 var best_training := 0
 var best_camera := 0
+var camera_colors := 0     # 0 normal, 1 colors swapped, 2 black and white: a fix if a phone shows wrong colors
 var camera_rotation := 0  # quarter turns the player added, if the picture shows turned
 
 
@@ -27,6 +28,7 @@ func _ready() -> void:
 		best_training = cfg.get_value("s", "best", best_training)
 		best_camera = cfg.get_value("s", "best_cam", best_camera)
 		camera_rotation = cfg.get_value("s", "cam_rot", camera_rotation)
+		camera_colors = cfg.get_value("s", "cam_col", camera_colors)
 	apply()
 
 
@@ -41,6 +43,7 @@ func save() -> void:
 	cfg.set_value("s", "best", best_training)
 	cfg.set_value("s", "best_cam", best_camera)
 	cfg.set_value("s", "cam_rot", camera_rotation)
+	cfg.set_value("s", "cam_col", camera_colors)
 	cfg.save(PATH)
 
 
