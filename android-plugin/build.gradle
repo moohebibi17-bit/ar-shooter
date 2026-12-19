@@ -1,5 +1,5 @@
 // Android plugin for the game: ARCore (where the phone is, the camera picture,
-// the floor and how far the wall in front is). Built into an .aar that Godot adds to the APK.
+// the floor and how far the wall in front is), and Google's QR scanner. Built into an .aar that Godot adds to the APK.
 plugins {
     id 'com.android.library' version '8.13.2'
 }
@@ -19,6 +19,7 @@ android {
 dependencies {
     compileOnly 'org.godotengine:godot:4.8.0.stable'
     implementation 'com.google.ar:core:1.58.0'
+    implementation 'com.google.android.gms:play-services-code-scanner:16.1.0'
 }
 
 // Copy the built plugin next to the game's export plugin.

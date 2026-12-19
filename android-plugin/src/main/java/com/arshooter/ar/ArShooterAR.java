@@ -26,11 +26,18 @@ import com.google.ar.core.TrackingState;
 
 import org.godotengine.godot.Godot;
 import org.godotengine.godot.plugin.GodotPlugin;
+import org.godotengine.godot.plugin.SignalInfo;
 import org.godotengine.godot.plugin.UsedByGodot;
+
+import com.google.mlkit.vision.barcode.common.Barcode;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 
 import javax.microedition.khronos.opengles.GL10;
@@ -80,6 +87,43 @@ public class ArShooterAR extends GodotPlugin {
 	@Override
 	public String getPluginName() {
 		return "ArShooterAR";
+	}
+
+	@NonNull
+	@Override
+	public Set<SignalInfo> getPluginSignals() {
+		Set<SignalInfo> s = new HashSet<>();
+		s.add(new SignalInfo("qr_scanned", String.class));
+		s.add(new SignalInfo("qr_failed", String.class));
+		return s;
+	}
+
+	/**
+	 * Opens Google's QR scanner (it comes with Play Services: no camera permission, nothing
+	 * running until the player taps the button). Answers with qr_scanned(text) or qr_failed(why).
+	 */
+	@UsedByGodot
+	public void scanQr() {
+		Activity a = getActivity();
+		if (a == null) {
+			emitSignal("qr_failed", "no screen");
+			return;
+		}
+		a.runOnUiThread(() -> {
+			GmsBarcodeScannerOptions options = new GmsBarcodeScannerOptions.Builder()
+					.setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+					.build();
+			GmsBarcodeScanning.getClient(a, options).startScan()
+					.addOnSuccessListener(code -> {
+						String text = code.getRawValue() == null ? "" : code.getRawValue();
+						runOnRenderThread(() -> emitSignal("qr_scanned", text));
+					})
+					.addOnCanceledListener(() -> runOnRenderThread(() -> emitSignal("qr_failed", "cancel")))
+					.addOnFailureListener(e -> {
+						String why = String.valueOf(e.getMessage());
+						runOnRenderThread(() -> emitSignal("qr_failed", why));
+					});
+		});
 	}
 
 	/** 2 = this phone can use ARCore, 1 = still checking, 0 = it cannot. */

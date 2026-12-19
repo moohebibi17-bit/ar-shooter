@@ -23,6 +23,12 @@ func _ready() -> void:
 		_end_round_node()
 		show_room_menu(reason))
 	Online.invite_received.connect(_on_invite)
+	if Engine.has_singleton(AR_PLUGIN):
+		var p := Engine.get_singleton(AR_PLUGIN)
+		p.connect("qr_scanned", _on_qr_scanned)
+		p.connect("qr_failed", func(why: String):
+			if why != "cancel":
+				_toast("السكانر ما خدمش. لازم الإنترنت أول مرة (Google Play Services)"))
 	Online.profile_changed.connect(func(): if _on_profile: show_profile())
 	Online.friends_changed.connect(func(): if _on_profile: show_profile())
 	Online.status_changed.connect(func():
@@ -215,6 +221,9 @@ func show_room_menu(message: String) -> void:
 		var c: String = code.text.strip_edges()
 		do_join.call(c if data else Net.code_to_ip(c))),
 			1, 0, -180, 60, 100, 44)
+	if Engine.has_singleton(AR_PLUGIN):
+		Ui.place(Ui.button(join, "سكاني QR", Ui.LINE, Ui.TEXT, 13, func():
+			Engine.get_singleton(AR_PLUGIN).scanQr()), 0, 0, 14, 60, 84, 44)
 	if data:
 		Ui.place(Ui.label(join, "الكود فيه 6 أرقام. ولا صاحبك يعرضك من الروم تاعو", 12, Ui.MUTED), 1, 0, -20, 116, 344, 20)
 		Ui.place(Ui.label(join, Online.status_text(), 12, Ui.GREEN if Online.is_online() else Ui.ACCENT), 1, 0, -20, 142, 344, 20)
@@ -303,8 +312,13 @@ func show_lobby() -> void:
 	else:
 		Ui.place(Ui.label(mid, "إيه" if Net.obstacles else "لا", 15, Ui.ACCENT, HORIZONTAL_ALIGNMENT_LEFT), 0, 0, 16, 14, 60, 28)
 	Ui.place(Ui.label(mid, "الأكبر: 4 في الفريق", 12, Ui.MUTED), 1, 0, -16, 72, 200, 20)
-	if Net.online and Online.room_code != "":
-		Ui.place(Ui.button(root, "اعرض صحابك", Ui.LINE, Ui.TEXT, 14, _invite_panel), 0.5, 0, 0, 230, 260, 42)
+	var link := room_link()
+	var has_invite := Net.online and Online.room_code != ""
+	if has_invite:
+		Ui.place(Ui.button(root, "اعرض صحابك", Ui.LINE, Ui.TEXT, 14, _invite_panel), 0.5, 0, 67, 230, 126, 42)
+	if host and link != "":
+		Ui.place(Ui.button(root, "QR تاع الروم", Ui.LINE, Ui.TEXT, 14, _show_qr.bind(link)),
+				0.5, 0, -67 if has_invite else 0, 230, 126 if has_invite else 260, 42)
 
 	var why := Net.can_start()
 	if host:
@@ -313,6 +327,81 @@ func show_lobby() -> void:
 		Ui.place(start, 0.5, 1, 0, -60, 260, 48)
 	Ui.place(Ui.label(root, why if why != "" else ("" if host else "نستناو صاحب الروم يبدا"), 13, Ui.MUTED,
 			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 1, 0, -20, 500, 24)
+
+
+# ---------------- joining with a QR code ----------------
+
+const AR_PLUGIN := "ArShooterAR"
+
+
+## What the room maker's QR code says: how to get in.
+func room_link() -> String:
+	if not Net.is_host():
+		return ""
+	if Net.online:
+		return "arshooter://join?mode=online&code=%s" % Online.room_code if Online.room_code != "" else ""
+	var ip := Net.local_ip()
+	return "arshooter://join?mode=lan&ip=%s" % ip if ip != "" else ""
+
+
+func _show_qr(link: String) -> void:
+	var img := Qr.image(link, 6)
+	if img == null:
+		return
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.7)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_menu.add_child(Ui.fill(dim))
+	var card := Ui.box(dim, Ui.PANEL, 16)
+	Ui.place(card, 0.5, 0.5, 0, 0, 300, 360)
+	var tex := TextureRect.new()
+	tex.texture = ImageTexture.create_from_image(img)
+	tex.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	card.add_child(tex)
+	Ui.place(tex, 0.5, 0, 0, 16, 240, 240)
+	Ui.place(Ui.label(card, "صحابك يضغطو \"سكاني QR\" ويسكانيو هذا", 13, Ui.MUTED,
+			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 262, 280, 22)
+	Ui.place(Ui.button(card, "سكّر", Ui.LINE, Ui.TEXT, 14, dim.queue_free), 0.5, 1, 0, -14, 120, 40)
+
+
+## A QR code was read: get into that room.
+func _on_qr_scanned(text: String) -> void:
+	var how := parse_room_link(text)
+	if how.is_empty():
+		_toast("هذا ماشي QR تاع روم AR Shooter")
+		return
+	var err := ""
+	if how.mode == "online":
+		Settings.room_online = true
+		err = Net.join_online(how.code)
+	else:
+		Settings.room_online = false
+		err = Net.join(how.ip)
+	Settings.save()
+	if err != "":
+		show_room_menu(err)
+	else:
+		_wait_screen()
+
+
+## {"mode": "lan", "ip": ...} or {"mode": "online", "code": ...}, or {} if it is not a room link.
+static func parse_room_link(text: String) -> Dictionary:
+	text = text.strip_edges()
+	var head := "arshooter://join?"
+	if not text.begins_with(head):
+		return {}
+	var q := {}
+	for part in text.substr(head.length()).split("&"):
+		var kv := part.split("=", true, 1)
+		if kv.size() == 2:
+			q[kv[0]] = kv[1].uri_decode()
+	if q.get("mode") == "online" and str(q.get("code", "")).length() == 6 and str(q.code).is_valid_int():
+		return {"mode": "online", "code": str(q.code)}
+	if q.get("mode") == "lan" and str(q.get("ip", "")).is_valid_ip_address() and ":" not in str(q.ip):
+		return {"mode": "lan", "ip": str(q.ip)}
+	return {}
 
 
 func _start_match(info: Dictionary) -> void:

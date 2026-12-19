@@ -1,6 +1,6 @@
 @tool
 extends EditorPlugin
-# Adds the ARCore Android plugin (bin/ArShooterAR.aar) and ARCore itself to the APK.
+# Adds the Android plugin (bin/ArShooterAR.aar), ARCore and Google's QR scanner to the APK.
 # The .aar is built from android-plugin/ with: ./gradlew assembleRelease
 
 var _exporter: Exporter
@@ -27,4 +27,5 @@ class Exporter extends EditorExportPlugin:
 		return PackedStringArray(["arshooter_ar/bin/ArShooterAR.aar"])
 
 	func _get_android_dependencies(_platform: EditorExportPlatform, _debug: bool) -> PackedStringArray:
-		return PackedStringArray(["com.google.ar:core:1.58.0"])
+		return PackedStringArray(["com.google.ar:core:1.58.0",
+				"com.google.android.gms:play-services-code-scanner:16.1.0"])
