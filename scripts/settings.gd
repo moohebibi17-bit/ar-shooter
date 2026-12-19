@@ -43,6 +43,7 @@ var server_url := ""         # the game's server, as latest.json last said
 var online_id := ""          # your player ID on the server
 var online_token := ""       # proves to the server this phone is you (never shown)
 var room_online := false     # rooms: false = same Wi-Fi, true = mobile data (through the server)
+var player_key := ""         # stays the same on this phone: lets a room know you when you come back
 var aim_hold := true         # true: hold the aim button to aim; false: tap to turn it on and off
 
 
@@ -67,8 +68,12 @@ func _ready() -> void:
 		server_url = cfg.get_value("s", "server", server_url)
 		room_online = cfg.get_value("s", "room_online", room_online)
 		online_token = cfg.get_value("s", "otok", online_token)
+		player_key = cfg.get_value("s", "pkey", player_key)
 	if player_name == "":
 		player_name = "لاعب %d" % randi_range(100, 999)
+	if player_key == "":
+		player_key = Crypto.new().generate_random_bytes(16).hex_encode()
+		save()
 	apply()
 
 
@@ -92,6 +97,7 @@ func save() -> void:
 	cfg.set_value("s", "server", server_url)
 	cfg.set_value("s", "room_online", room_online)
 	cfg.set_value("s", "otok", online_token)
+	cfg.set_value("s", "pkey", player_key)
 	cfg.save(PATH)
 
 

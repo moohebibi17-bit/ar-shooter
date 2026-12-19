@@ -46,6 +46,10 @@ func _ready() -> void:
 	Net.state_changed.connect(func(_id): _refresh_others())
 	Net.loot_gone.connect(_on_loot_gone)
 	Net.match_ended.connect(_on_match_end)
+	Net.player_renamed.connect(_on_renamed)
+	Net.player_away.connect(_on_away)
+	Net.connection_lost.connect(_on_lost)
+	Net.connection_back.connect(_on_back)
 
 
 func restart() -> void:
@@ -66,6 +70,8 @@ func _on_loot_gone(index: int, by: int) -> void:
 	if i < 0 or i >= loot.size() or k >= loot[i].items.size():
 		return
 	var it: Dictionary = loot[i].items[k]
+	if it.gone:
+		return   # already known (sent again after coming back)
 	var mine: bool = by == Net.my_id()
 	_item_taken(i, k)
 	if mine:
@@ -133,7 +139,8 @@ func _on_pose(id: int, pos: Vector3, yaw: float) -> void:
 func _refresh_others() -> void:
 	for id in others:
 		var o: Dictionary = others[id]
-		o.node.visible = o.seen and Net.state.get(id, {"alive": false}).alive
+		var st: Dictionary = Net.state.get(id, {"alive": false})
+		o.node.visible = o.seen and st.alive and not st.get("away", false)
 
 
 ## The stick man around a phone: the head just behind the phone, the body down to the floor.
@@ -272,6 +279,44 @@ func _on_hit(_from: int, damage: int) -> void:
 		Net.send_state(0, false)
 	else:
 		_send_hp()
+
+
+# ---------------- lost line ----------------
+
+func _on_renamed(old_id: int, new_id: int) -> void:
+	if others.has(old_id):
+		others[new_id] = others[old_id]
+		others.erase(old_id)
+
+
+func _on_away(id: int, away: bool) -> void:
+	if id == Net.my_id() or not Net.players.has(id):
+		return
+	_say(("%s مقطوع… نستناوه 30 ثانية" if away else "%s رجع") % Net.players[id].name)
+	_refresh_others()
+
+
+var _lost_card: Control
+
+
+func _on_lost() -> void:
+	touches.clear()
+	fire_held = 0
+	var card := _panel("انقطعت", "")
+	_lost_card = overlay
+	Ui.place(Ui.label(card, "راه يعاود يدخل وحدو… عندك 30 ثانية", 15, Ui.MUTED,
+			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 60, 400, 24)
+	_panel_button(card, 110, "عاود ادخل", Ui.ACCENT, Ui.ON_ACCENT, func(): Net.reconnect_now())
+	_panel_button(card, 164, "خرج من الروم", Ui.LINE, Ui.TEXT, func(): leave_room.emit())
+
+
+func _on_back() -> void:
+	if overlay != null and overlay == _lost_card:
+		_resume()
+	_lost_card = null
+	_say("رجعت للروم")
+	_refresh_others()
+	_send_hp()
 
 
 func _send_hp() -> void:

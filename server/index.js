@@ -384,7 +384,7 @@ setInterval(() => {
     ws.alive = false;
     ws.ping();
   }
-}, 20000);
+}, 10000);
 
 server.listen(PORT, () => {
   console.log(`listening on ${PORT}, storage: ${SUPABASE_URL ? "supabase" : "memory only"}`);

@@ -30,6 +30,7 @@ var _ws: WebSocketPeer = null
 var _state := WebSocketPeer.STATE_CLOSED
 var _retry_at := 0.0
 var _welcomed := false
+var last_heard := 0.0           # when the server last sent us anything
 
 
 func _ready() -> void:
@@ -113,6 +114,7 @@ func _process(_delta: float) -> void:
 	if _ws == null:
 		return
 	while _ws.get_available_packet_count() > 0:
+		last_heard = _now()
 		var data := _ws.get_packet()
 		if _ws.was_string_packet():
 			var msg = JSON.parse_string(data.get_string_from_utf8())
@@ -213,6 +215,19 @@ func leave_room() -> void:
 
 func kick(peer: int) -> void:
 	_send({"t": "kick", "id": peer})
+
+
+## The line went quiet: close it and connect again (the room then tries to get back in).
+func reconnect() -> void:
+	if _ws != null:
+		_ws.close()
+		_ws = null
+	_welcomed = false
+	if room_code != "":
+		room_code = ""
+		room_closed.emit()
+	_retry_at = _now()
+	status_changed.emit()
 
 
 ## A game packet: 4 bytes saying who it is for, then the packet.

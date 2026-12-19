@@ -11,10 +11,16 @@ signal state_changed(id: int)
 signal loot_gone(index: int, by_id: int)
 signal match_ended(winner_team: int)
 signal pose_received(id: int, pos: Vector3, yaw: float)
+signal player_away(id: int, away: bool)          # lost the line during the match / came back
+signal player_renamed(old_id: int, new_id: int)  # came back: same player, new number
+signal connection_lost                           # this phone lost the room during the match
+signal connection_back
 
 const PORT := 7777
 const DISCOVERY_PORT := 7778
 const MAX_TEAM := 4
+const AWAY_SECONDS := 30.0   # a player who lost the line keeps their place this long
+const QUIET_SECONDS := 6.0   # online: nothing from the server this long in a match = the line is gone
 
 var players := {}         # id -> {"name": String, "team": 0 or 1}
 var state := {}           # id -> {"hp": int, "alive": bool}, during a match
@@ -32,22 +38,46 @@ var _udp_in: PacketPeerUDP
 var _beacon_next := 0.0
 var _loot_taken := {}
 
+## coming back after the line was lost (this phone is a guest)
+var rejoining := false
+var _rejoin_until := 0.0
+var _rejoin_next := 0.0
+var _last_ip := ""             # the room we are in, to get back to it
+var _last_code := ""
+## the room maker: who is who, and who lost the line
+var _keys := {}                # id -> player key
+var _away := {}                # key -> {"id", "until"}
+var _tick: Timer               # once a second, only during a match
+
 
 func _ready() -> void:
+	_tick = Timer.new()
+	_tick.wait_time = 1.0
+	_tick.timeout.connect(_on_tick)
+	add_child(_tick)
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(func():
 		if not multiplayer.is_server():
-			_hello.rpc_id(1, Settings.player_name))
+			_hello.rpc_id(1, Settings.player_name, Settings.player_key))
 	Online.room_ready.connect(_on_online_room)
 	Online.join_failed.connect(func(text):
-		if online:
+		if online and not rejoining:
 			leave()
 			left_room.emit(text))
 	multiplayer.connection_failed.connect(func():
+		if rejoining:
+			return   # try again on the next tick
 		leave()
 		left_room.emit("ما قدرناش ندخلو. شوف الكود، ولازم تكونو في نفس الويفي"))
 	multiplayer.server_disconnected.connect(func():
+		if rejoining:
+			return
+		# online, and our own line is fine: the room maker really left
+		var room_gone := online and Online.is_online()
+		if in_match and not room_gone:
+			_lost()
+			return
 		leave()
 		left_room.emit("صاحب الروم خرج، الروم تسكّرت"))
 
@@ -131,9 +161,10 @@ func join_online(code: String) -> String:
 	if code.strip_edges().length() != 6 or not code.strip_edges().is_valid_int():
 		return "كود الروم فيه 6 أرقام"
 	online = true
+	_last_code = code.strip_edges()
 	_peer = RelayPeer.new()
 	multiplayer.multiplayer_peer = _peer
-	Online.join_room(code)
+	Online.join_room(_last_code)
 	return ""
 
 
@@ -154,6 +185,8 @@ func join(ip: String) -> String:
 	var enet := ENetMultiplayerPeer.new()
 	if enet.create_client(ip, PORT) != OK:
 		return "ما قدرناش ندخلو"
+	_quick_timeout(enet, 1)
+	_last_ip = ip
 	_peer = enet
 	multiplayer.multiplayer_peer = _peer
 	return ""
@@ -169,6 +202,19 @@ func leave() -> void:
 	players.clear()
 	state.clear()
 	in_match = false
+	rejoining = false
+	_last_ip = ""
+	_last_code = ""
+	_keys.clear()
+	_away.clear()
+	_tick.stop()
+
+
+## A Wi-Fi line counts as lost after a few seconds, not after half a minute.
+func _quick_timeout(enet: ENetMultiplayerPeer, id: int) -> void:
+	var p := enet.get_peer(id)
+	if p != null:
+		p.set_timeout(32, 3000, 8000)
 
 
 ## Starts listening for rooms on the Wi-Fi (the list on the join screen).
@@ -204,13 +250,22 @@ func _process(_delta: float) -> void:
 
 # ---------------- room ----------------
 
-func _on_peer_connected(_id: int) -> void:
-	pass   # the new phone says hello with its name
+func _on_peer_connected(id: int) -> void:
+	if is_host() and _peer is ENetMultiplayerPeer:
+		_quick_timeout(_peer, id)
+	# the new phone says hello with its name
 
 
 func _on_peer_disconnected(id: int) -> void:
 	if not is_host():
 		return
+	if in_match and _keys.has(id) and state.get(id, {}).get("alive", false):
+		# keep their place: they may come back
+		_away[_keys[id]] = {"id": id, "until": _clock() + AWAY_SECONDS}
+		_set_away.rpc(id, true)
+		_tick.start()
+		return
+	_keys.erase(id)
 	players.erase(id)
 	if in_match and state.has(id):
 		state[id].alive = false
@@ -220,15 +275,19 @@ func _on_peer_disconnected(id: int) -> void:
 
 
 @rpc("any_peer", "reliable")
-func _hello(player_name: String) -> void:
+func _hello(player_name: String, key: String) -> void:
 	if not is_host():
 		return
 	var id := multiplayer.get_remote_sender_id()
+	if in_match and _away.has(key):
+		_take_back(key, id)
+		return
 	if in_match or players.size() >= MAX_TEAM * 2:
 		_kicked.rpc_id(id, "الروم عامرة ولا الجولة بدات")
 		return
 	var counts := team_counts()
 	players[id] = {"name": player_name.left(16), "team": 0 if counts[0] <= counts[1] else 1}
+	_keys[id] = key
 	_sync()
 
 
@@ -311,6 +370,8 @@ func _begin(info: Dictionary) -> void:
 	for id in players:
 		state[id] = {"hp": 100, "alive": true}
 	_loot_taken.clear()
+	_away.clear()
+	_tick.start()
 	_bucket.clear()
 	_blast.clear()
 	last_pose.clear()
@@ -339,7 +400,7 @@ var _blast := {}                # id -> [point, time]: the last grenade of each 
 func claim_hit(target: int, damage: int, head: bool, kind: int, at := Vector3.ZERO) -> void:
 	if is_host():
 		_judge(1, target, damage, head, kind, at)
-	elif in_room():
+	elif in_room() and not rejoining:
 		_claim_hit.rpc_id(1, target, damage, head, kind, at)
 
 
@@ -435,7 +496,8 @@ func _hit(from: int, damage: int) -> void:
 
 ## Each phone tells everyone its own health.
 func send_state(hp: int, alive: bool) -> void:
-	_send_state.rpc(my_id(), hp, alive)
+	if not rejoining:
+		_send_state.rpc(my_id(), hp, alive)
 
 
 @rpc("any_peer", "call_local", "reliable")
@@ -481,7 +543,7 @@ func back_to_room() -> void:
 func want_loot(index: int) -> void:
 	if is_host():
 		_want_loot_from(index, 1)
-	else:
+	elif not rejoining:
 		_want_loot.rpc_id(1, index)
 
 
@@ -504,7 +566,7 @@ func _loot_gone(index: int, by: int) -> void:
 
 ## Where this player is and which way they face, many times a second (may get lost, that is fine).
 func send_pose(pos: Vector3, yaw: float) -> void:
-	if in_room():
+	if in_room() and not rejoining:
 		last_pose[my_id()] = [pos, yaw]
 		_pose.rpc(pos, yaw)
 
@@ -514,3 +576,131 @@ func _pose(pos: Vector3, yaw: float) -> void:
 	var id := multiplayer.get_remote_sender_id()
 	last_pose[id] = [pos, yaw]
 	pose_received.emit(id, pos, yaw)
+
+
+# ---------------- losing the line and coming back ----------------
+
+func _clock() -> float:
+	return Time.get_ticks_msec() / 1000.0
+
+
+## Once a second during a match: retry getting back in, and drop who did not come back.
+func _on_tick() -> void:
+	var t := _clock()
+	if rejoining:
+		if t >= _rejoin_until:
+			leave()
+			left_room.emit("انقطعت وما قدرتش ترجع للروم في الوقت")
+			return
+		if t >= _rejoin_next:
+			_rejoin_next = t + 3.0
+			_reconnect()
+	elif in_match and online and not is_host() and Online.last_heard > 0.0 \
+			and t - Online.last_heard > QUIET_SECONDS:
+		Online.reconnect()   # the line is dead even if the phone does not know yet
+	if is_host():
+		for key in _away.keys():
+			if t >= _away[key].until:
+				_away_over(key)
+	if not in_match and not rejoining and _away.is_empty():
+		_tick.stop()
+
+
+## This phone lost the room in the middle of a match: keep everything, try to get back.
+func _lost() -> void:
+	rejoining = true
+	_rejoin_until = _clock() + AWAY_SECONDS
+	_rejoin_next = _clock() + 1.0
+	_tick.start()
+	connection_lost.emit()
+
+
+## The "عاود ادخل" button.
+func reconnect_now() -> void:
+	if rejoining:
+		_rejoin_next = 0.0
+		_on_tick()
+
+
+func _reconnect() -> void:
+	if _peer != null:
+		_peer.close()
+		_peer = null
+	if online:
+		if not Online.is_online():
+			return   # wait for the internet to come back
+		_peer = RelayPeer.new()
+		multiplayer.multiplayer_peer = _peer
+		Online.join_room(_last_code)
+	else:
+		var enet := ENetMultiplayerPeer.new()
+		if enet.create_client(_last_ip, PORT) != OK:
+			return
+		_quick_timeout(enet, 1)
+		_peer = enet
+		multiplayer.multiplayer_peer = _peer
+
+
+## The room maker: a player is away / back.
+@rpc("authority", "call_local", "reliable")
+func _set_away(id: int, on: bool) -> void:
+	if state.has(id):
+		state[id].away = on
+	player_away.emit(id, on)
+	state_changed.emit(id)
+
+
+## The room maker: they did not come back in time. Out, like before.
+func _away_over(key: String) -> void:
+	var id: int = _away[key].id
+	_away.erase(key)
+	_keys.erase(id)
+	_send_state.rpc(id, 0, false)
+	players.erase(id)
+	_check_end()
+
+
+## The room maker: the same player is back with a new number.
+func _take_back(key: String, new_id: int) -> void:
+	var old_id: int = _away[key].id
+	_away.erase(key)
+	_keys.erase(old_id)
+	_keys[new_id] = key
+	_rename(old_id, new_id)
+	state[new_id].away = false
+	for i in _loot_taken:
+		if _loot_taken[i] == old_id:
+			_loot_taken[i] = new_id
+	_rejoined.rpc(old_id, new_id)
+	_resume.rpc_id(new_id, players, state, _loot_taken.keys())
+	_set_away.rpc(new_id, false)
+
+
+func _rename(old_id: int, new_id: int) -> void:
+	if players.has(old_id):
+		players[new_id] = players[old_id]
+		players.erase(old_id)
+	if state.has(old_id):
+		state[new_id] = state[old_id]
+		state.erase(old_id)
+	if last_pose.has(old_id):
+		last_pose[new_id] = last_pose[old_id]
+		last_pose.erase(old_id)
+	player_renamed.emit(old_id, new_id)
+
+
+@rpc("authority", "reliable")
+func _rejoined(old_id: int, new_id: int) -> void:
+	_rename(old_id, new_id)
+
+
+## To the one who came back: the room as it is now.
+@rpc("authority", "reliable")
+func _resume(p: Dictionary, st: Dictionary, taken: Array) -> void:
+	players = p
+	state = st
+	in_match = true
+	rejoining = false
+	for index in taken:
+		loot_gone.emit(index, -1)
+	connection_back.emit()
