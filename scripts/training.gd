@@ -1,6 +1,6 @@
-# Training mode, no camera: a simple yard, targets that pop up anywhere around you
-# (360 degrees) and slide sideways. One round lasts 60 seconds.
-# Same buttons, aim and sensitivity as the real game.
+# Training mode: targets that pop up anywhere around you (360 degrees) and slide
+# sideways. One round lasts 60 seconds. Same buttons, aim and sensitivity as the real game.
+# Without camera: a simple yard. With camera (ar = true): the real world behind the targets.
 extends Node3D
 
 signal quit
@@ -17,6 +17,10 @@ const RISE_TIME := 0.25
 const MAX_PITCH := deg_to_rad(80.0)
 const GYRO_DEADZONE := 0.005   # rad/s: ignore the tiny drift of a phone held still
 
+## true: the phone camera shows the real world behind the game
+var ar := false
+var camera_view: CanvasLayer
+
 var cam: Camera3D
 var gun: Node3D
 var muzzle: MeshInstance3D
@@ -31,6 +35,9 @@ var yaw := 0.0
 var pitch := 0.0
 var recoil := 0.0   # degrees, goes back to 0 by itself
 var aiming := false
+# camera mode: the view follows the phone exactly (turn and tilt), so the targets stay put on the real world
+var ar_basis := Basis()
+var ar_settle := 0.0
 
 var weapons: Array[Weapon] = []
 var current := 0
@@ -52,6 +59,7 @@ var shots := 0
 var hits := 0
 var heads := 0
 var hit_mark_until := 0.0
+var camera_status := ""
 
 # interface
 var hud: CanvasLayer
@@ -148,8 +156,12 @@ func _sphere(parent: Node3D, pos: Vector3, radius: float, m: Material) -> MeshIn
 func _build_world() -> void:
 	var we := WorldEnvironment.new()
 	var e := Environment.new()
-	e.background_mode = Environment.BG_COLOR
-	e.background_color = Color("#A9C6DB")
+	if ar:
+		e.background_mode = Environment.BG_CANVAS   # the camera picture, drawn on layer -1
+		e.background_canvas_max_layer = -1
+	else:
+		e.background_mode = Environment.BG_COLOR
+		e.background_color = Color("#A9C6DB")
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	e.ambient_light_color = Color(0.62, 0.62, 0.62)
 	we.environment = e
@@ -160,6 +172,12 @@ func _build_world() -> void:
 	sun.light_energy = 0.9
 	sun.shadow_enabled = false   # shadows cost a lot on phones
 	add_child(sun)
+
+	if ar:
+		camera_view = preload("res://scripts/camera_view.gd").new()
+		camera_view.status_changed.connect(func(text): camera_status = text)
+		add_child(camera_view)
+		return
 
 	_block(self, Vector3(0, -0.05, 0), Vector3(70, 0.1, 70), Color("#9B917F"))
 
@@ -250,7 +268,7 @@ func _build_hud() -> void:
 	Ui.fill(Ui.label(pause_btn, "II", 16, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	var tag := Ui.box(root, Ui.GLASS, 8)
 	Ui.place(tag, 0, 0, 16, 10, 70, 26)
-	Ui.fill(Ui.label(tag, "تدريب", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	Ui.fill(Ui.label(tag, "كاميرا" if ar else "تدريب", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 
 	# left: aim (tap to aim, tap again to stop)
 	aim_btn = _round_button(root, Ui.GLASS, 3, Color.WHITE, 0, 1, 44, -54, 88, "إيم", 17)
@@ -325,12 +343,17 @@ func _press(role: String) -> void:
 
 
 func _drag(rel: Vector2) -> void:
+	if ar:
+		return   # with the camera, only the phone moves the view, or the targets would slide off the real world
 	var k := Settings.sensitivity / 60.0 * 0.25 * (0.55 if aiming else 1.0)
 	yaw -= deg_to_rad(rel.x * k)
 	pitch = clampf(pitch - deg_to_rad(rel.y * k), -MAX_PITCH, MAX_PITCH)
 
 
 func _look(delta: float) -> void:
+	if ar:
+		_look_ar(delta)
+		return
 	# Godot gives the gyroscope already turned to match the screen: x right, y up,
 	# z out of the screen, the same axes as the camera.
 	var g := Input.get_gyroscope()
@@ -340,6 +363,26 @@ func _look(delta: float) -> void:
 		pitch = clampf(pitch + g.x * delta, -MAX_PITCH, MAX_PITCH)
 	recoil = lerpf(recoil, 0.0, minf(1.0, delta * 9.0))
 	cam.basis = Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch + deg_to_rad(recoil))
+	cam.fov = lerpf(cam.fov, AIM_FOV if aiming else HIP_FOV, minf(1.0, delta * 14.0))
+
+
+func _look_ar(delta: float) -> void:
+	var g := Input.get_gyroscope()
+	if g.length() > GYRO_DEADZONE:
+		ar_basis = ar_basis * Basis(g.normalized(), g.length() * delta)
+	# Gravity tells which way is down: pull the tilt slowly toward it, so it never drifts.
+	var grav := Input.get_gravity()
+	if grav.length() > 5.0:
+		var measured := -grav.normalized()                    # up, seen from the phone
+		var predicted := (ar_basis.inverse() * Vector3.UP).normalized()
+		var axis := measured.cross(predicted)
+		if axis.length() > 0.0001:
+			var k := 1.0 if ar_settle < 0.3 else minf(1.0, delta * 2.0)
+			ar_basis = ar_basis * Basis(axis.normalized(), measured.angle_to(predicted) * k)
+	ar_settle += delta
+	ar_basis = ar_basis.orthonormalized()
+	recoil = lerpf(recoil, 0.0, minf(1.0, delta * 9.0))
+	cam.basis = ar_basis * Basis(Vector3.RIGHT, deg_to_rad(recoil))
 	cam.fov = lerpf(cam.fov, AIM_FOV if aiming else HIP_FOV, minf(1.0, delta * 14.0))
 
 
@@ -444,7 +487,7 @@ func _spawn_target() -> void:
 	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	node.add_child(body)
 	_sphere(node, Vector3(0, 1.88, 0), 0.18, _mat(Color("#F2F4F5")))
-	var dist := _rng.randf_range(7.0, 16.0)
+	var dist := _rng.randf_range(4.0, 9.0) if ar else _rng.randf_range(7.0, 16.0)
 	var t := {
 		"node": node, "angle": _rng.randf() * TAU, "radius": dist,
 		"speed": _rng.randf_range(-2.2, 2.2) / dist,   # metres per second -> radians per second
@@ -621,9 +664,12 @@ func _end_round() -> void:
 	targets.clear()
 	for a in arrows:
 		a.visible = false
-	var best := score > Settings.best_training
+	var best := score > (Settings.best_camera if ar else Settings.best_training)
 	if best:
-		Settings.best_training = score
+		if ar:
+			Settings.best_camera = score
+		else:
+			Settings.best_training = score
 		Settings.save()
 	center_label.text = ""
 	_refresh_hud()
@@ -652,7 +698,9 @@ func _refresh_hud() -> void:
 
 	var cw := weapon()
 	var status := ""
-	if not running and not over:
+	if camera_status != "":
+		status = camera_status
+	elif not running and not over:
 		status = "حرّك التيليفون باش تدور · ولا مرّر صبعك على الشاشة"
 	elif cw.reloading:
 		status = "ريلود..."
@@ -704,10 +752,16 @@ func _pause() -> void:
 	paused = true
 	touches.clear()
 	fire_held = 0
-	var card := _panel("وقفت اللعب", "")
+	var card := _panel("وقفت اللعب", "", 284 if ar else 230)
 	_panel_button(card, 60, "كمّل", Ui.ACCENT, Ui.ON_ACCENT, _resume)
 	_panel_button(card, 114, "عاود من الأول", Ui.LINE, Ui.TEXT, restart)
 	_panel_button(card, 168, "الرئيسية", Ui.LINE, Ui.TEXT, func(): quit.emit())
+	if ar:   # if the camera picture shows sideways or upside down
+		_panel_button(card, 222, "الصورة مقلوبة؟ دوّرها", Ui.LINE, Ui.TEXT, func():
+			Settings.camera_rotation = (Settings.camera_rotation + 1) % 4
+			Settings.save()
+			if camera_view != null:
+				camera_view.apply_rotation())
 
 
 func _resume() -> void:
@@ -723,13 +777,13 @@ func _show_results(best: bool) -> void:
 	var line := Ui.label(card, "ضربات %d من %d   ·   الدقة \u2066%d%%\u2069   ·   في الراس %d" % [hits, shots, acc, heads],
 			14, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	Ui.place(line, 0.5, 0, 0, 96, 400, 22)
-	Ui.place(Ui.label(card, "أحسن نتيجة %d" % Settings.best_training, 13, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER),
+	Ui.place(Ui.label(card, "أحسن نتيجة %d" % (Settings.best_camera if ar else Settings.best_training), 13, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER),
 			0.5, 0, 0, 120, 380, 20)
 	_panel_button(card, 150, "عاود", Ui.ACCENT, Ui.ON_ACCENT, restart)
 	_panel_button(card, 204, "الرئيسية", Ui.LINE, Ui.TEXT, func(): quit.emit())
 
 
-func _panel(title: String, big: String) -> Control:
+func _panel(title: String, big: String, height := 0) -> Control:
 	if overlay != null:
 		overlay.queue_free()
 	var dim := ColorRect.new()
@@ -738,7 +792,9 @@ func _panel(title: String, big: String) -> Control:
 	hud.add_child(Ui.fill(dim))
 	overlay = dim
 	var card := Ui.box(dim, Ui.PANEL, 16)
-	Ui.place(card, 0.5, 0.5, 0, 0, 440, 270 if big != "" else 230)
+	if height == 0:
+		height = 270 if big != "" else 230
+	Ui.place(card, 0.5, 0.5, 0, 0, 440, height)
 	Ui.place(Ui.label(card, title, 20, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 14 if big != "" else 16, 380, 30)
 	if big != "":
 		Ui.place(Ui.label(card, big, 32, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 46, 380, 44)

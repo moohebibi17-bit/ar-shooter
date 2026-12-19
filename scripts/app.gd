@@ -39,15 +39,16 @@ func show_home() -> void:
 	Ui.place(Ui.label(root, GAME_NAME, 24, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 22, 400, 40)
 	Ui.place(Ui.button(root, "الإعدادات", Ui.PANEL, Ui.TEXT, 14, show_settings), 0, 0, 28, 20, 110, 44)
 
-	# big card: battle royale with the camera (next phase)
-	var br := Ui.box(root, Ui.ACCENT, 16)
+	# big card: the camera mode. For now alone, with targets on the real world;
+	# playing against friends (battle royale) comes next.
+	var br := Ui.button(root, "", Ui.ACCENT, Ui.ON_ACCENT, 14, start_camera, 16)
 	Ui.place(br, 1, 1, -28, -24, 430, 258)
-	Ui.place(Ui.label(br, "بالكاميرا (AR)", 14, Ui.ON_ACCENT), 1, 0, -22, 18, 300, 24)
-	Ui.place(Ui.label(br, "باتل روايال", 34, Ui.ON_ACCENT), 1, 0.5, -22, -14, 380, 48)
-	Ui.place(Ui.label(br, "العبو في نفس البلاصة، شوفو بعضاكم في الكاميرا", 14, Ui.ON_ACCENT), 1, 0.5, -22, 22, 380, 24)
-	var soon := Ui.box(br, Ui.ON_ACCENT, 10)
-	Ui.place(soon, 1, 1, -22, -20, 110, 42)
-	Ui.fill(Ui.label(soon, "قريباً", 16, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER))
+	Ui.place(Ui.label(br, "بالكاميرا (AR) · باتل روايال مع صحابك قريباً", 14, Ui.ON_ACCENT), 1, 0, -22, 18, 390, 24)
+	Ui.place(Ui.label(br, "الكاميرا", 34, Ui.ON_ACCENT), 1, 0.5, -22, -14, 380, 48)
+	Ui.place(Ui.label(br, "أهداف تطلع فوق الدنيا الحقيقية · أحسن نتيجة %d" % Settings.best_camera, 14, Ui.ON_ACCENT), 1, 0.5, -22, 22, 380, 24)
+	var go := Ui.box(br, Ui.ON_ACCENT, 10)
+	Ui.place(go, 1, 1, -22, -20, 110, 42)
+	Ui.fill(Ui.label(go, "ابدا", 16, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER))
 
 	# training card
 	var tr := Ui.button(root, "", Ui.PANEL, Ui.TEXT, 14, start_training, 16)
@@ -74,11 +75,20 @@ func show_home() -> void:
 
 
 func start_training() -> void:
+	_start_round(false)
+
+
+func start_camera() -> void:
+	_start_round(true)
+
+
+func _start_round(ar: bool) -> void:
 	if _menu != null:
 		_menu.queue_free()
 		_menu = null
 	_on_home = false
 	var t := TrainingScene.new()
+	t.ar = ar
 	t.quit.connect(func():
 		t.queue_free()
 		show_home())

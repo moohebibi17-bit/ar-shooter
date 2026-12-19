@@ -1,0 +1,142 @@
+# Shows the phone's back camera full screen, behind the 3D game.
+# Godot gives the picture as two textures (brightness and color); the shader joins them.
+extends CanvasLayer
+
+signal status_changed(text: String)
+
+const SHADER := """
+shader_type canvas_item;
+uniform sampler2D y_tex : filter_linear;
+uniform sampler2D uv_tex : filter_linear;
+uniform bool rgb_mode = false;
+uniform int rot = 0;            // quarter turns, clockwise
+uniform vec2 img_size = vec2(640.0, 480.0);
+uniform vec2 screen_size = vec2(844.0, 390.0);
+
+void fragment() {
+	vec2 disp = (rot % 2 == 1) ? img_size.yx : img_size;
+	float s = max(screen_size.x / disp.x, screen_size.y / disp.y);   // fill the screen, crop the rest
+	vec2 scaled = disp * s;
+	vec2 p = (UV * screen_size - (screen_size - scaled) * 0.5) / scaled;
+	vec2 q = p;
+	if (rot == 1) q = vec2(p.y, 1.0 - p.x);
+	else if (rot == 2) q = vec2(1.0 - p.x, 1.0 - p.y);
+	else if (rot == 3) q = vec2(1.0 - p.y, p.x);
+	if (rgb_mode) {
+		COLOR = vec4(texture(y_tex, q).rgb, 1.0);
+	} else {
+		float y = texture(y_tex, q).r;
+		vec2 c = texture(uv_tex, q).rg - vec2(0.5);
+		COLOR = vec4(y + 1.402 * c.y, y - 0.344136 * c.x - 0.714136 * c.y, y + 1.772 * c.x, 1.0);
+	}
+}
+"""
+
+## Picture height wanted for each camera quality: low, medium, high.
+const HEIGHTS := [480, 720, 1080]
+
+var feed: CameraFeed
+var _rect: ColorRect
+var _mat: ShaderMaterial
+var _auto_rot := 0
+
+
+func _ready() -> void:
+	layer = -1   # behind the 3D world (the environment draws layers up to -1 as background)
+	_rect = ColorRect.new()
+	_rect.color = Color.BLACK
+	_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_mat = ShaderMaterial.new()
+	_mat.shader = Shader.new()
+	_mat.shader.code = SHADER
+	add_child(Ui.fill(_rect))
+	if OS.get_name() == "Android" and not OS.request_permission("CAMERA"):
+		status_changed.emit.call_deferred("اسمح للعبة باش تستعمل الكاميرا")
+		get_tree().on_request_permissions_result.connect(_on_permission)
+		return
+	_start.call_deferred()
+
+
+func _on_permission(permission: String, granted: bool) -> void:
+	if not permission.ends_with("CAMERA"):
+		return
+	if granted:
+		_start()
+	else:
+		status_changed.emit("بلا الكاميرا ما نقدروش نلعبو هذا الوضع")
+
+
+func _start() -> void:
+	CameraServer.monitoring_feeds = true
+	var feeds := CameraServer.feeds()
+	for f in feeds:
+		if f.get_position() == CameraFeed.FEED_BACK:
+			feed = f
+			break
+	if feed == null and feeds.size() > 0:
+		feed = feeds[0]
+	if feed == null:
+		status_changed.emit("ما لقيناش الكاميرا في هذا التيليفون")
+		return
+
+	var size := _pick_format()
+	_auto_rot = posmod(roundi(rad_to_deg(feed.feed_transform.get_rotation()) / 90.0), 4)
+	feed.feed_is_active = true
+	if not feed.feed_is_active:
+		status_changed.emit("ما قدرناش نحلّو الكاميرا")
+		return
+
+	var y_tex := CameraTexture.new()
+	y_tex.camera_feed_id = feed.get_id()
+	y_tex.which_feed = CameraServer.FEED_Y_IMAGE
+	y_tex.camera_is_active = true
+	var uv_tex := CameraTexture.new()
+	uv_tex.camera_feed_id = feed.get_id()
+	uv_tex.which_feed = CameraServer.FEED_CBCR_IMAGE
+	_mat.set_shader_parameter("y_tex", y_tex)
+	_mat.set_shader_parameter("uv_tex", uv_tex)
+	_mat.set_shader_parameter("rgb_mode", feed.get_datatype() == CameraFeed.FEED_RGB)
+	_mat.set_shader_parameter("img_size", size)
+	_rect.material = _mat
+	apply_rotation()
+	status_changed.emit("")
+
+
+## Chooses the smallest picture that is good enough: less work, less heat.
+func _pick_format() -> Vector2:
+	var want: int = HEIGHTS[clampi(Settings.camera_quality, 0, 2)]
+	var best := -1
+	var best_score := INF
+	var formats: Array = feed.get_formats()
+	for i in formats.size():
+		var f: Dictionary = formats[i]
+		var w := int(f.get("width", 0))
+		var h := int(f.get("height", 0))
+		if w <= 0 or h <= 0:
+			continue
+		var score := absf(mini(w, h) - want) + (0.0 if str(f.get("format", "")).begins_with("YUV") else 5000.0)
+		if float(maxi(w, h)) / mini(w, h) < 1.5:
+			score += 200.0   # prefer wide pictures: the screen is wide
+		if score < best_score:
+			best_score = score
+			best = i
+	if best < 0:
+		return Vector2(640, 480)
+	feed.set_format(best, {})
+	return Vector2(int(formats[best].width), int(formats[best].height))
+
+
+## Turns the picture by the automatic amount plus the player's fix from the settings.
+func apply_rotation() -> void:
+	_mat.set_shader_parameter("rot", posmod(_auto_rot + Settings.camera_rotation, 4))
+
+
+func _process(_delta: float) -> void:
+	if _rect.material != null:
+		_mat.set_shader_parameter("screen_size", get_viewport().get_visible_rect().size)
+
+
+func _exit_tree() -> void:
+	if feed != null:
+		feed.feed_is_active = false
+	CameraServer.monitoring_feeds = false
