@@ -32,7 +32,11 @@ namespace ArShooter
             menuCamera.depth = -10;
 
             ShowHome();
+            UpdateChecker.Found += () => { if (onHome) ShowHome(); };
+            UpdateChecker.Check();
         }
+
+        static bool onHome;
 
         static RectTransform NewScreen()
         {
@@ -40,6 +44,7 @@ namespace ArShooter
             menu = Ui.MakeCanvas("Menu", 0);
             Object.DontDestroyOnLoad(menu.gameObject);
             menuCamera.enabled = true;
+            onHome = false;
             var bg = Ui.Box(menu.transform, "Background", Ui.Bg);
             bg.sprite = null;
             bg.type = Image.Type.Simple;
@@ -52,6 +57,7 @@ namespace ArShooter
         public static void ShowHome()
         {
             var root = NewScreen();
+            onHome = true;
 
             var title = Ui.Label(root, GameName, 24, Ui.Text, TextAnchor.MiddleCenter);
             Ui.Place(title.rectTransform, 0.5f, 1f, 0, -22, 400, 40);
@@ -62,7 +68,7 @@ namespace ArShooter
             // big card: battle royale with the camera (next phase)
             var br = Ui.Button(root, "", Ui.Accent, Ui.OnAccent, 14, null);
             br.interactable = false;
-            var brRt = Ui.Place((RectTransform)br.transform, 1f, 0f, -28, 24, 430, 270);
+            var brRt = Ui.Place((RectTransform)br.transform, 1f, 0f, -28, 24, 430, 258);
             var brTag = Ui.Label(brRt, "بالكاميرا (AR)", 14, Ui.OnAccent);
             Ui.Place(brTag.rectTransform, 1f, 1f, -22, -18, 300, 24);
             var brTitle = Ui.Label(brRt, "باتل روايال", 34, Ui.OnAccent);
@@ -76,7 +82,7 @@ namespace ArShooter
 
             // training card
             var tr = Ui.Button(root, "", Ui.Panel, Ui.Text, 14, StartTraining);
-            var trRt = Ui.Place((RectTransform)tr.transform, 0f, 0f, 28, 24, 320, 270);
+            var trRt = Ui.Place((RectTransform)tr.transform, 0f, 0f, 28, 24, 320, 258);
             var trTitle = Ui.Label(trRt, "تدريب", 30, Ui.Text);
             Ui.Place(trTitle.rectTransform, 1f, 0.5f, -22, 40, 280, 44);
             var trSub = Ui.Label(trRt, "بلا كاميرا · أهداف تتحرك 360°", 14, Ui.Muted);
@@ -87,6 +93,20 @@ namespace ArShooter
             Ui.Place(play.rectTransform, 1f, 0f, -22, 20, 110, 42);
             var playText = Ui.Label(play.transform, "ابدا", 16, Ui.OnAccent, TextAnchor.MiddleCenter);
             Ui.Fill(playText.rectTransform);
+
+            // version, bottom middle
+            int build = UpdateChecker.LocalBuild;
+            var ver = Ui.Label(root, build > 0 ? "نسخة " + build : "نسخة تجريبية", 11, Ui.Muted, TextAnchor.MiddleCenter);
+            Ui.Place(ver.rectTransform, 0.5f, 0f, 0, 4, 200, 16);
+
+            // a new build is out: offer it at the top
+            if (UpdateChecker.UpdateAvailable)
+            {
+                var bar = Ui.Button(root, "", Ui.Green, Ui.OnAccent, 14, UpdateChecker.Download);
+                Ui.Place((RectTransform)bar.transform, 0.5f, 1f, 0, -66, 330, 36);
+                var barText = Ui.Label(bar.transform, "كاين تحديث جديد (نسخة " + UpdateChecker.LatestBuild + ") · اضغط باش تحمّلو", 14, Ui.OnAccent, TextAnchor.MiddleCenter);
+                Ui.Fill(barText.rectTransform);
+            }
         }
 
         static void StartTraining()

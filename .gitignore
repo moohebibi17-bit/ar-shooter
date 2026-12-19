@@ -18,3 +18,10 @@
 .vs/
 .idea/
 .DS_Store
+
+# written by the cloud build
+Assets/Resources/build.txt
+Assets/Resources/build.txt.meta
+# signing key: keep it out of git
+*.keystore
+SECRETS-not-in-git/
