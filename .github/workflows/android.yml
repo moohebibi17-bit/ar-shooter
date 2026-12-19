@@ -3,14 +3,10 @@
 # release and offers the update.
 name: Build Android APK
 
+# Manual only for now: the free Unity license from the new Unity Hub doesn't give
+# the .ulf file this build needs. The APK is built on the computer instead
+# (Game > Build Android APK). Run this by hand once a .ulf license is available.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "Assets/**"
-      - "Packages/**"
-      - "ProjectSettings/**"
-      - ".github/workflows/android.yml"
   workflow_dispatch: {}
 
 permissions:
