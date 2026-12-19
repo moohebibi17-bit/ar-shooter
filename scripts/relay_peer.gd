@@ -1,7 +1,7 @@
 # A multiplayer peer that sends the game's packets through the server (mobile data),
 # so the room code works without being on the same Wi-Fi. It behaves like the Wi-Fi
 # one: the room maker is peer 1 and the others talk to it; Godot passes messages
-# between guests through the room maker, as it does on Wi-Fi.
+# between guests through the room maker (server relay), as it does on Wi-Fi.
 extends MultiplayerPeerExtension
 
 var _id := 0
@@ -117,7 +117,7 @@ func _is_server() -> bool:
 
 
 func _is_server_relay_supported() -> bool:
-	return false   # guests talk to each other through the room maker, like on Wi-Fi
+	return true   # guests reach each other through the room maker, like on Wi-Fi
 
 
 func _poll() -> void:

@@ -245,7 +245,7 @@ func _shoot_players() -> void:
 		Settings.vibrate(45, 0.45)
 	else:
 		Settings.vibrate(25, 0.3)
-	Net.send_hit(best_id, dmg)
+	Net.claim_hit(best_id, dmg, best_head, Net.HIT_GUN)
 
 
 func _on_blast(p: Vector3) -> void:
@@ -259,7 +259,7 @@ func _on_blast(p: Vector3) -> void:
 			var dmg := int(90.0 * (1.0 - d / blast_radius)) + 10
 			if Net.state.get(id, {"alive": false}).alive and dmg >= int(Net.state[id].hp):
 				kills += 1
-			Net.send_hit(id, dmg)
+			Net.claim_hit(id, dmg, false, Net.HIT_NADE, p)
 
 
 func _on_hit(_from: int, damage: int) -> void:
@@ -293,7 +293,7 @@ func _process(delta: float) -> void:
 		_state_next = now + 0.5
 		_send_hp()
 	if now >= _pose_next and _aligned:
-		_pose_next = now + 0.1
+		_pose_next = now + (0.1 if Net.players.size() <= 4 else 0.2)   # fewer when the room is full
 		var r := cam.global_basis.x
 		Net.send_pose(cam.global_position, atan2(-r.z, r.x))
 	_draw_others()

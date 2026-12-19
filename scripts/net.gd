@@ -311,21 +311,125 @@ func _begin(info: Dictionary) -> void:
 	for id in players:
 		state[id] = {"hp": 100, "alive": true}
 	_loot_taken.clear()
+	_bucket.clear()
+	_blast.clear()
+	last_pose.clear()
 	in_match = true
 	match_started.emit(info)
 
 
-## Tells the player who got hit. Their own phone counts the damage.
-func send_hit(target: int, damage: int) -> void:
-	if target == my_id():
-		_hit(damage)
-	else:
-		_hit.rpc_id(target, damage)
+# ---------------- hits: the room maker checks each one ----------------
+
+const HIT_GUN := 0
+const HIT_NADE := 1
+const MAX_SHOT := 60.0          # meters
+const FACING := deg_to_rad(60)  # the target must be about in front of the shooter
+const NADE_REACH := 4.0         # target to blast point (blast radius 2.5, poses arrive late)
+const NADE_THROW := 40.0        # shooter to blast point
+
+signal hit_refused(from_id: int, why: String)
+
+var refused := 0                # hits the room maker said no to (for tests)
+var last_pose := {}             # id -> [pos, yaw]: where each player was last
+var _bucket := {}               # "id:kind" -> [tokens, time]: how fast each one may hit
+var _blast := {}                # id -> [point, time]: the last grenade of each player
+
+
+## You hit someone: the room maker checks it, then tells them.
+func claim_hit(target: int, damage: int, head: bool, kind: int, at := Vector3.ZERO) -> void:
+	if is_host():
+		_judge(1, target, damage, head, kind, at)
+	elif in_room():
+		_claim_hit.rpc_id(1, target, damage, head, kind, at)
 
 
 @rpc("any_peer", "reliable")
-func _hit(damage: int) -> void:
-	var from := multiplayer.get_remote_sender_id()
+func _claim_hit(target: int, damage: int, head: bool, kind: int, at: Vector3) -> void:
+	if is_host():
+		_judge(multiplayer.get_remote_sender_id(), target, damage, head, kind, at)
+
+
+func _judge(from: int, target: int, damage: int, head: bool, kind: int, at: Vector3) -> void:
+	var why := check_hit(from, target, damage, head, kind, at)
+	if why != "":
+		refused += 1
+		hit_refused.emit(from, why)
+		return
+	if target == my_id():
+		hit_received.emit(from, damage)
+	else:
+		_hit.rpc_id(target, from, damage)
+
+
+## "" if the hit can be true, or why not.
+func check_hit(from: int, target: int, damage: int, head: bool, kind: int, at: Vector3) -> String:
+	if not in_match:
+		return "no match"
+	if from == target or not players.has(from) or not players.has(target):
+		return "who"
+	if players[from].team == players[target].team:
+		return "same team"
+	if not state.get(from, {}).get("alive", false) or not state.get(target, {}).get("alive", false):
+		return "dead"
+	if state[target].get("away", false):
+		return "away"
+	if not last_pose.has(from) or not last_pose.has(target):
+		return "no place"
+	var a: Vector3 = last_pose[from][0]
+	var b: Vector3 = last_pose[target][0]
+	if a.distance_to(b) > MAX_SHOT:
+		return "too far"
+	if kind == HIT_GUN:
+		# rifle: 20, 30 on the head, 10 shots a second; pistol: 30, 45 on the head, 5 a second
+		var rate := 0.0
+		if damage == (30 if head else 20):
+			rate = 10.0
+		elif damage == (45 if head else 30):
+			rate = 5.0
+		if rate == 0.0:
+			return "damage"
+		var flat := Vector3(b.x - a.x, 0, b.z - a.z)
+		if flat.length() > 1.5:
+			var yaw: float = last_pose[from][1]
+			var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
+			if fwd.angle_to(flat) > FACING:
+				return "not facing"
+		if not _token("%d:gun" % from, rate * 1.3, 4.0):
+			return "too fast"
+	elif kind == HIT_NADE:
+		if damage < 10 or damage > 100:
+			return "damage"
+		if at.distance_to(b) > NADE_REACH or at.distance_to(a) > NADE_THROW:
+			return "blast place"
+		# one grenade hurts many: count it once
+		var t := Time.get_ticks_msec() / 1000.0
+		var last: Array = _blast.get(from, [Vector3.INF, -100.0])
+		if last[0].distance_to(at) > 0.5 or t - last[1] > 0.5:
+			if not _token("%d:nade" % from, 0.5, 2.0):
+				return "too many grenades"
+			_blast[from] = [at, t]
+	else:
+		return "kind"
+	return ""
+
+
+## A bucket that fills at `rate` a second, up to `size`: each hit takes one.
+func _token(key: String, rate: float, size: float) -> bool:
+	var t := Time.get_ticks_msec() / 1000.0
+	var b: Array = _bucket.get(key, [size, t])
+	var have := minf(size, b[0] + (t - b[1]) * rate)
+	if have < 1.0:
+		_bucket[key] = [have, t]
+		return false
+	_bucket[key] = [have - 1.0, t]
+	return true
+
+
+## Only the room maker tells you that you got hit.
+@rpc("authority", "reliable")
+func _hit(from: int, damage: int) -> void:
+	if multiplayer.get_remote_sender_id() != 1:
+		return
 	hit_received.emit(from, damage)
 
 
@@ -401,9 +505,12 @@ func _loot_gone(index: int, by: int) -> void:
 ## Where this player is and which way they face, many times a second (may get lost, that is fine).
 func send_pose(pos: Vector3, yaw: float) -> void:
 	if in_room():
+		last_pose[my_id()] = [pos, yaw]
 		_pose.rpc(pos, yaw)
 
 
 @rpc("any_peer", "unreliable_ordered")
 func _pose(pos: Vector3, yaw: float) -> void:
-	pose_received.emit(multiplayer.get_remote_sender_id(), pos, yaw)
+	var id := multiplayer.get_remote_sender_id()
+	last_pose[id] = [pos, yaw]
+	pose_received.emit(id, pos, yaw)
