@@ -23,7 +23,7 @@ jobs:
       - name: Get Godot and its export templates
         run: |
           base=https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION
-          curl -sSLfo godot.zip "$base/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          curl -sSLfo godot.zip "$base/Godot_v${GODOT_VERSION}_macos.arm64.zip"
           curl -sSLfo templates.tpz "$base/Godot_v${GODOT_VERSION}_export_templates.tpz"
           unzip -q godot.zip
           ver="${GODOT_VERSION/-/.}"
@@ -31,7 +31,7 @@ jobs:
           mkdir -p "$dir"
           unzip -q templates.tpz "templates/ios.zip" "templates/version.txt"
           mv templates/* "$dir/"
-          echo "GODOT=$PWD/Godot.app/Contents/MacOS/Godot" >> $GITHUB_ENV
+          app=$(ls -d *.app | head -1); echo "GODOT=$PWD/$app/Contents/MacOS/Godot" >> $GITHUB_ENV
 
       - name: Export the Xcode project
         run: |
