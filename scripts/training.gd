@@ -7,7 +7,15 @@ signal quit
 
 const ROUND_SECONDS := 60.0
 const MAX_TARGETS := 3
-const START_GRENADES := 2
+const START_GRENADES := 1
+const START_RIFLE_SPARE := 60
+const START_PISTOL_SPARE := 24
+const MAX_GRENADES := 4
+const REGEN_AFTER := 10.0      # seconds without damage before health comes back
+const REGEN_SPEED := 20.0      # health per second
+const PICKUP_DISTANCE := 0.4   # with ARCore: bring the camera this close to the loot (m)
+const AIM_PICKUP_TIME := 0.6   # without walking: keep the cross on the loot this long
+const NADE_STEP := 1.0 / 60.0  # the grenade's flight is worked out in steps this long
 const HIP_FOV := 62.0
 const AIM_FOV := 38.0
 const EYE := Vector3(0, 1.6, 0)
@@ -50,6 +58,18 @@ var grenades := 0
 var nade_aiming := false   # the grenade button is held: show where it will land
 var nade_marker: MeshInstance3D
 var blast_radius := BLAST_RADIUS
+var nade_dots: MultiMeshInstance3D   # the dotted arc while you hold the grenade button
+
+## add a few walls and crates (chosen before the round)
+var with_obstacles := false
+var obstacle_boxes: Array[Dictionary] = []   # {"xform": Transform3D, "half": Vector3}
+var loot: Array[Dictionary] = []              # {"node", "pos", "kind", "gone", "aim"}
+## true: you can also pick loot up by keeping the cross on it (you cannot walk to it)
+var aim_pickup := true
+
+var hp := 100.0
+var alive := true
+var last_damage := -100.0
 
 var targets: Array[Dictionary] = []
 var nades: Array[Dictionary] = []
@@ -68,6 +88,9 @@ var hits := 0
 var heads := 0
 var hit_mark_until := 0.0
 var camera_status := ""
+var died := false
+var _msg := ""
+var _msg_until := 0.0
 
 # interface
 var hud: CanvasLayer
@@ -80,6 +103,9 @@ var aim_btn: Panel
 var fire_btn: Panel
 var reload_btn: Panel
 var nade_btn: Panel
+var health_fill: Panel
+var health_label: Label
+var hurt: ColorRect
 var pause_btn: Panel
 var slot_boxes: Array[Panel] = []
 var slot_labels: Array[Label] = []
@@ -111,6 +137,8 @@ func _ready() -> void:
 	cam.make_current()
 	_build_gun()
 	_build_hud()
+	if with_obstacles:
+		_build_obstacles(_rng)
 	restart()
 	DisplayServer.screen_set_keep_on(true)
 
@@ -213,6 +241,155 @@ func _build_world() -> void:
 		_block(self, dir * (17.0 + (i % 2) * 3.0) + Vector3.UP * 0.6, Vector3.ONE * 1.2, Color("#8A6A48"))
 
 
+## Walls and crates around you. They stop bullets and grenades.
+func _build_obstacles(rng: RandomNumberGenerator) -> void:
+	for i in 6:
+		var a := i * TAU / 6.0 + rng.randf_range(-0.3, 0.3)
+		var d := rng.randf_range(2.0, 5.0) if ar else rng.randf_range(5.0, 11.0)
+		var wall := i % 2 == 0
+		var size: Vector3
+		if ar:
+			size = Vector3(1.6, 1.0, 0.2) if wall else Vector3(0.8, 0.8, 0.8)
+		else:
+			size = Vector3(3.2, 1.9, 0.3) if wall else Vector3(1.4, 1.4, 1.4)
+		var b := Node3D.new()
+		b.position = Vector3(sin(a) * d, size.y / 2.0, cos(a) * d)
+		b.rotation.y = a + (0.0 if wall else rng.randf_range(0, 1))
+		add_child(b)
+		_block(b, Vector3.ZERO, size, Color("#8D8F8A") if wall else Color("#8A6A48"))
+		obstacle_boxes.append({"xform": b.transform, "half": size / 2.0})
+
+
+## Distance along the ray to the first obstacle, or INF.
+func _obstacle_distance(from: Vector3, dir: Vector3, max_d: float) -> float:
+	var best := INF
+	for o in obstacle_boxes:
+		var inv: Transform3D = o.xform.affine_inverse()
+		var a: Vector3 = inv * from
+		var b: Vector3 = inv * (from + dir * max_d)
+		var box := AABB(-o.half, o.half * 2.0)
+		var hit = box.intersects_segment(a, b)
+		if hit != null:
+			best = minf(best, a.distance_to(hit))
+	return best
+
+
+## Which obstacle the point is inside, or -1.
+func _inside_obstacle(p: Vector3, pad := 0.0) -> int:
+	for i in obstacle_boxes.size():
+		var o: Dictionary = obstacle_boxes[i]
+		var l: Vector3 = o.xform.affine_inverse() * p
+		var h: Vector3 = o.half + Vector3.ONE * pad
+		if absf(l.x) <= h.x and absf(l.y) <= h.y and absf(l.z) <= h.z:
+			return i
+	return -1
+
+
+## Ammo and grenades on the ground.
+func _build_loot(rng: RandomNumberGenerator) -> void:
+	var font := load("res://fonts/Almarai-Bold.ttf")
+	var big := 1.0 if ar else 2.2   # in the yard they are far: make them bigger
+	for i in 10:
+		var a := i * TAU / 10.0 + rng.randf_range(-0.25, 0.25)
+		var d := rng.randf_range(1.5, 6.0) if ar else rng.randf_range(3.0, 12.0)
+		var pos := Vector3(sin(a) * d, 0.0, cos(a) * d)
+		for k in 5:   # not inside a wall or crate
+			if _inside_obstacle(pos + Vector3(0, 0.1, 0), 0.3) < 0:
+				break
+			pos *= 0.8
+		var kind := "ammo" if i % 2 == 0 else "nade"
+		var node := Node3D.new()
+		node.position = pos
+		node.scale = Vector3.ONE * big
+		add_child(node)
+		if kind == "ammo":
+			_block(node, Vector3(0, 0.07, 0), Vector3(0.28, 0.14, 0.16), Color("#5B6B3A"))
+			_block(node, Vector3(0, 0.145, 0), Vector3(0.29, 0.02, 0.17), Ui.ACCENT)
+		else:
+			_sphere(node, Vector3(0, 0.08, 0), 0.08, _mat(Color("#3E5A3A")))
+		var tag := Label3D.new()
+		tag.text = "ذخيرة" if kind == "ammo" else "نيدة"
+		tag.font = font
+		tag.font_size = 48
+		tag.pixel_size = 0.004
+		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		tag.no_depth_test = true
+		tag.modulate = Color.WHITE
+		tag.outline_size = 8
+		tag.position = Vector3(0, 0.35, 0)
+		node.add_child(tag)
+		loot.append({"node": node, "pos": pos, "kind": kind, "gone": false, "aim": 0.0, "big": big})
+
+
+## A new round: fresh loot (the room builds its own from the shared seed).
+func _reset_loot() -> void:
+	for l in loot:
+		l.node.queue_free()
+	loot.clear()
+	_build_loot(_rng)
+
+
+func _check_loot(delta: float) -> void:
+	if not alive or not running:
+		return
+	var walking: bool = ar and tracker != null and tracker.running and tracker.tracking
+	var eye := cam.global_position
+	var fwd := -cam.global_basis.z.normalized()
+	for i in loot.size():
+		var l: Dictionary = loot[i]
+		if l.gone:
+			continue
+		var c: Vector3 = l.pos + Vector3(0, 0.08 * l.big, 0)
+		if walking:
+			if eye.distance_to(c) <= PICKUP_DISTANCE:
+				_take_loot(i)
+			continue
+		if not aim_pickup:
+			continue
+		# you cannot walk here: keep the cross on it a moment
+		var along := (c - eye).dot(fwd)
+		var off := (eye + fwd * along).distance_to(c)
+		if along > 0.0 and along < 16.0 and off < 0.25 * l.big + along * 0.01:
+			l.aim += delta
+			_say("راك تهزّ %s..." % ("الذخيرة" if l.kind == "ammo" else "النيدة"))
+			if l.aim >= AIM_PICKUP_TIME:
+				_take_loot(i)
+		else:
+			l.aim = 0.0
+
+
+## Pick up loot number i (the room asks the room maker first).
+func _take_loot(i: int) -> void:
+	var l: Dictionary = loot[i]
+	l.gone = true
+	l.node.visible = false
+	_give_loot(l.kind)
+
+
+func _give_loot(kind: String) -> void:
+	Sfx.play(Sfx.reload)
+	if kind == "ammo":
+		weapons[0].reserve += 30
+		weapons[1].reserve += 12
+		_say("خذيت ذخيرة")
+	else:
+		grenades = mini(MAX_GRENADES, grenades + 1)
+		_say("خذيت نيدة")
+
+
+func _hurt(damage: float) -> void:
+	hp = maxf(0.0, hp - damage)
+	last_damage = now
+	hurt.color.a = 0.45
+	Sfx.play(Sfx.hit, 0.7)
+	Settings.vibrate()
+
+
+func _say(text: String) -> void:
+	_msg = text
+	_msg_until = now + 2.0
+
+
 func _build_gun() -> void:
 	gun = Node3D.new()
 	gun.position = gun_hip
@@ -283,6 +460,18 @@ func _build_hud() -> void:
 	Ui.place(tag, 0, 0, 16, 10, 70, 26)
 	Ui.fill(Ui.label(tag, "كاميرا" if ar else "تدريب", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 
+	# health, top left
+	var hbg := Ui.box(root, Ui.GLASS, 8)
+	Ui.place(hbg, 0, 0, 96, 10, 170, 26)
+	health_fill = Ui.box(hbg, Ui.GREEN, 6)
+	Ui.place(health_fill, 0, 0.5, 3, 0, 164, 20)
+	health_label = Ui.fill(Ui.label(hbg, "", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
+	hurt = ColorRect.new()
+	hurt.color = Color(1, 0.1, 0.1, 0)
+	hurt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(Ui.fill(hurt))
+	root.move_child(hurt, 0)
+
 	# left: aim (tap to aim, tap again to stop)
 	aim_btn = _round_button(root, Ui.GLASS, 3, Color.WHITE, 0, 1, 44, -54, 88, "إيم", 17)
 
@@ -336,7 +525,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif event is InputEventScreenDrag:
 		var role: String = touches.get(event.index, "look")
-		if role == "look" or role == "fire":   # you can also slide the fire button to aim
+		if role == "look" or role == "fire" or role == "nade":   # slide the fire or grenade button to aim
 			_drag(event.relative)
 		get_viewport().set_input_as_handled()
 
@@ -360,8 +549,10 @@ func _press(role: String) -> void:
 		"reload":
 			_reload()
 		"nade":
-			if running and grenades > 0:
+			if running and alive and grenades > 0:
 				nade_aiming = true   # hold to see where it lands, let go to throw
+			elif running and grenades == 0:
+				_say("ما عندكش نيدات: لقاهم في الأرض")
 		"slot0":
 			_switch(0)
 		"slot1":
@@ -449,8 +640,15 @@ func restart() -> void:
 		n.node.queue_free()
 	nades.clear()
 	weapons = [Weapon.rifle(), Weapon.pistol()]
+	weapons[0].reserve = START_RIFLE_SPARE
+	weapons[1].reserve = START_PISTOL_SPARE
 	current = 0
 	grenades = START_GRENADES
+	hp = 100.0
+	alive = true
+	died = false
+	last_damage = -100.0
+	_msg_until = 0.0
 	score = 0
 	shots = 0
 	hits = 0
@@ -470,6 +668,7 @@ func restart() -> void:
 		overlay = null
 	countdown_end = now + 3.0
 	running = false
+	_reset_loot()
 
 
 func _process(delta: float) -> void:
@@ -503,9 +702,17 @@ func _process(delta: float) -> void:
 		_try_fire()
 
 	_update_targets(delta)
-	_update_nades(delta)
+	if died:
+		_end_round()
+		return
+	_update_nades()
 	_update_nade_marker()
 	_update_flashes()
+	# health comes back by itself after 10 seconds without damage
+	if alive and hp < 100.0 and now - last_damage >= REGEN_AFTER:
+		hp = minf(100.0, hp + REGEN_SPEED * delta)
+	hurt.color.a = maxf(0.0, hurt.color.a - delta * 1.5)
+	_check_loot(delta)
 
 	# gun sways back after each shot, and moves to the middle when aiming
 	gun_kick = lerpf(gun_kick, 0.0, minf(1.0, delta * 18.0))
@@ -537,12 +744,16 @@ func _spawn_target() -> void:
 	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	node.add_child(body)
 	_sphere(node, Vector3(0, 1.88, 0), 0.18, _mat(Color("#F2F4F5")))
+	var shooter := _rng.randf() < 0.4   # some of them shoot back
+	if shooter:
+		_block(node, Vector3(0.28, 1.2, -0.25), Vector3(0.06, 0.08, 0.45), Color("#2B2E31"))
 	var dist := _rng.randf_range(4.0, 9.0) if ar else _rng.randf_range(7.0, 16.0)
 	var here := Vector3(cam.global_position.x, 0, cam.global_position.z) if ar else Vector3.ZERO
 	var t := {
 		"node": node, "center": here, "angle": _rng.randf() * TAU, "radius": dist,
 		"speed": _rng.randf_range(-2.2, 2.2) / dist,   # metres per second -> radians per second
 		"born": now, "end": now + _rng.randf_range(2.6, 3.6), "alive": true, "rise": 0.01,
+		"shoot_at": now + _rng.randf_range(1.0, 2.2) if shooter else INF,
 	}
 	_place_target(t)
 	targets.append(t)
@@ -564,9 +775,28 @@ func _update_targets(delta: float) -> void:
 		var down := clampf((t.end - now) / RISE_TIME, 0, 1)
 		t.rise = maxf(0.01, minf(up, down))
 		_place_target(t)
+		if now >= t.shoot_at and alive:
+			t.shoot_at = INF
+			_target_shoots(t)
 		if now >= t.end:
 			t.alive = false
 			t.node.queue_free()
+
+
+## A target fires at you: it can miss, and walls and crates protect you.
+func _target_shoots(t: Dictionary) -> void:
+	var gun_at: Vector3 = t.node.global_transform * Vector3(0.28, 1.2, -0.5)
+	_flash(gun_at, 0.05, 0.25, Ui.ACCENT)
+	Sfx.play(Sfx.pistol, 0.35)
+	var eye := cam.global_position
+	var d := gun_at.distance_to(eye)
+	if _obstacle_distance(gun_at, (eye - gun_at).normalized(), d) < d:
+		return   # you are behind cover
+	if _rng.randf() < 0.3:
+		_hurt(10)
+		if hp <= 0.0:
+			alive = false
+			died = true   # the round ends on the next frame
 
 
 func _kill(t: Dictionary, head: bool) -> void:
@@ -629,6 +859,8 @@ func _try_fire() -> void:
 			best = t
 			best_d = from.distance_to(cp[0])
 			best_head = false
+	if not best.is_empty() and _obstacle_distance(from, dir, best_d) < best_d:
+		best = {}   # the bullet hit a wall or a crate
 	if not best.is_empty():
 		hits += 1
 		Sfx.play(Sfx.head if best_head else Sfx.hit)
@@ -650,21 +882,48 @@ func _switch(i: int) -> void:
 
 func _nade_start() -> Array:
 	var fwd := -cam.global_basis.z.normalized()
-	var speed := 6.0 if ar else 11.0   # with the camera you play in a room: a softer throw
-	return [cam.global_position + fwd * 0.6, (fwd + Vector3.UP * 0.35).normalized() * speed]
+	var speed := 6.0 if ar else 12.0   # with the camera you play in a room: a softer throw
+	# thrown a bit upward from where you look; look higher to throw farther
+	var dir := (fwd + Vector3.UP * 0.3).normalized()
+	return [cam.global_position + fwd * 0.4 - Vector3(0, 0.1, 0), dir * speed]
 
 
-## Where the grenade will first touch the ground.
-func _nade_landing() -> Vector3:
+## The whole flight, one point per NADE_STEP, until it goes off: it bounces on the
+## ground and on walls and crates, rolls a little, then stops.
+func _nade_path() -> PackedVector3Array:
 	var s := _nade_start()
 	var p: Vector3 = s[0]
 	var v: Vector3 = s[1]
-	for i in 300:
-		v.y -= 9.8 * 0.02
-		p += v * 0.02
-		if p.y <= 0.07:
-			return Vector3(p.x, 0.02, p.z)
-	return Vector3(p.x, 0.02, p.z)
+	var pts := PackedVector3Array([p])
+	var dt := NADE_STEP
+	for i in int(FUSE / dt):
+		v.y -= 9.8 * dt
+		var np := p + v * dt
+		if np.y < 0.07:   # the ground
+			np.y = 0.07
+			if v.y < 0.0:
+				v = Vector3(v.x * 0.6, -v.y * 0.3, v.z * 0.6)
+				if v.y < 0.8:
+					v.y = 0.0
+			var f := 1.0 - minf(1.0, dt * 4.0)   # rolling slows it down
+			v.x *= f
+			v.z *= f
+		var hit := _inside_obstacle(np, 0.07)
+		if hit >= 0:   # a wall or a crate: bounce back off the side it hit
+			var o: Dictionary = obstacle_boxes[hit]
+			var lp: Vector3 = o.xform.affine_inverse() * p
+			var lv: Vector3 = o.xform.basis.inverse() * v
+			var h: Vector3 = o.half + Vector3.ONE * 0.07
+			for ax in 3:
+				if absf(lp[ax]) >= h[ax]:
+					lv[ax] = -lv[ax] * 0.4
+				else:
+					lv[ax] *= 0.7
+			v = o.xform.basis * lv
+			np = p
+		p = np
+		pts.append(p)
+	return pts
 
 
 func _update_nade_marker() -> void:
@@ -685,36 +944,70 @@ func _update_nade_marker() -> void:
 		nade_marker.material_override = m
 		nade_marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(nade_marker)
-	nade_marker.visible = nade_aiming and grenades > 0
-	if nade_marker.visible:
-		nade_marker.position = _nade_landing()
-		nade_marker.scale = Vector3(blast_radius, 1, blast_radius)
+		# the dotted arc
+		var dot_mesh := SphereMesh.new()
+		dot_mesh.radius = 0.03 if ar else 0.06
+		dot_mesh.height = dot_mesh.radius * 2.0
+		dot_mesh.radial_segments = 6
+		dot_mesh.rings = 3
+		var dm := StandardMaterial3D.new()
+		dm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		dm.albedo_color = Color(1, 1, 1, 0.9)
+		dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		dm.no_depth_test = true
+		dot_mesh.material = dm
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = dot_mesh
+		mm.instance_count = 40
+		nade_dots = MultiMeshInstance3D.new()
+		nade_dots.multimesh = mm
+		nade_dots.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(nade_dots)
+	var show := nade_aiming and grenades > 0 and alive
+	nade_marker.visible = show
+	nade_dots.visible = show
+	if not show:
+		return
+	var path := _nade_path()
+	var end := path[path.size() - 1]
+	nade_marker.position = Vector3(end.x, 0.02, end.z)
+	nade_marker.scale = Vector3(blast_radius, 1, blast_radius)
+	# dots along the flight until it first lands (skip the bit right in front of the eye)
+	var mm := nade_dots.multimesh
+	var last := path.size() - 1
+	for i in range(4, path.size()):
+		if path[i].y <= 0.071:
+			last = i
+			break
+	var shown := 0
+	var step := maxi(1, int(ceil(float(last - 4) / mm.instance_count)))
+	for i in range(4, last + 1, step):
+		if shown >= mm.instance_count:
+			break
+		mm.set_instance_transform(shown, Transform3D(Basis(), path[i]))
+		shown += 1
+	mm.visible_instance_count = shown
 
 
 func _throw_grenade() -> void:
-	if not running or grenades <= 0:
+	if not running or grenades <= 0 or not alive:
 		return
 	grenades -= 1
-	var s := _nade_start()
-	var node := _sphere(self, s[0], 0.07, _mat(Color("#3E5A3A")))
-	nades.append({"node": node, "vel": s[1], "at": now + FUSE})
+	var path := _nade_path()
+	var node := _sphere(self, path[0], 0.07, _mat(Color("#3E5A3A")))
+	nades.append({"node": node, "path": path, "start": now})
 	Sfx.play(Sfx.click)
 
 
-func _update_nades(delta: float) -> void:
+## Each grenade follows the path that was shown, so it goes off right on the red circle.
+func _update_nades() -> void:
 	for n in nades.duplicate():
-		var v: Vector3 = n.vel
-		v.y -= 9.8 * delta
-		var p: Vector3 = n.node.position + v * delta
-		if p.y < 0.07:   # bounce on the ground
-			p.y = 0.07
-			if v.y < 0:
-				v = Vector3(v.x * 0.7, -v.y * 0.35, v.z * 0.7)
-			v.x *= 1.0 - minf(1.0, delta * 3.0)
-			v.z *= 1.0 - minf(1.0, delta * 3.0)
-		n.vel = v
-		n.node.position = p
-		if now >= n.at:
+		var path: PackedVector3Array = n.path
+		var i := mini(int((now - n.start) / NADE_STEP), path.size() - 1)
+		n.node.position = path[i]
+		if now - n.start >= FUSE:
+			var p: Vector3 = path[path.size() - 1]
 			for t in targets:
 				if t.alive and (t.node.position + Vector3.UP * 0.9).distance_to(p) <= blast_radius:
 					_kill(t, false)
@@ -772,6 +1065,7 @@ func _end_round() -> void:
 			Settings.best_training = score
 		Settings.save()
 	center_label.text = ""
+	nade_aiming = false
 	_refresh_hud()
 	_show_results(best)
 
@@ -802,12 +1096,19 @@ func _refresh_hud() -> void:
 		status = camera_status
 	elif not running and not over:
 		status = "حرّك التيليفون باش تدور · ولا مرّر صبعك على الشاشة"
+	elif now < _msg_until:
+		status = _msg
 	elif cw.reloading:
 		status = "ريلود..."
 	elif cw.mag == 0 and cw.reserve == 0:
 		status = "ما بقاش الرصاص: بدّل السلاح"
+	elif hp < 100.0 and now - last_damage < REGEN_AFTER:
+		status = "الصحة تطلع بعد %d ثواني" % ceili(REGEN_AFTER - (now - last_damage))
 	status_label.text = status
-	nade_label.text = "نيدة ×%d" % grenades
+	nade_label.text = ("ارمي!" if nade_aiming else "نيدة ×%d" % grenades)
+	health_fill.size.x = 164.0 * hp / 100.0
+	health_fill.add_theme_stylebox_override("panel", Ui.style(Ui.GREEN if hp > 35 else Ui.RED, 6))
+	health_label.text = "الصحة %d" % int(hp)
 
 	var marked := now < hit_mark_until
 	dot.modulate = Ui.RED if marked else Color.WHITE
@@ -879,7 +1180,8 @@ func _resume() -> void:
 
 func _show_results(best: bool) -> void:
 	var acc := roundi(100.0 * hits / shots) if shots > 0 else 0
-	var card := _panel("رقم جديد!" if best else "كمل الوقت", "النقاط %d" % score)
+	var title := "رقم جديد!" if best else ("متّ!" if died else "كمل الوقت")
+	var card := _panel(title, "النقاط %d" % score)
 	var line := Ui.label(card, "ضربات %d من %d   ·   الدقة \u2066%d%%\u2069   ·   في الراس %d" % [hits, shots, acc, heads],
 			14, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	Ui.place(line, 0.5, 0, 0, 96, 400, 22)

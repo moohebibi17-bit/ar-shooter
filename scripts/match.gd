@@ -8,39 +8,27 @@ extends "res://scripts/training.gd"
 signal leave_room
 
 const COUNTDOWN := 6.0
-const REGEN_AFTER := 10.0      # seconds without damage before health comes back
-const REGEN_SPEED := 20.0      # health per second
-const PICKUP_DISTANCE := 0.4   # bring the camera this close to the loot (m)
 const HEAD_RADIUS := 0.17
 const BODY_RADIUS := 0.28
 
 var info: Dictionary
 var my_team := 0
-var hp := 100.0
-var alive := true
-var last_damage := -100.0
 var _sent_hp := 100
 var _state_next := 0.0
 var _pose_next := 0.0
 
 var others := {}        # id -> {"pos", "yaw", "node", "parts", "team"}
-var obstacle_boxes: Array[Dictionary] = []   # {"xform": Transform3D, "half": Vector3}
-var loot: Array[Dictionary] = []              # {"node", "pos", "kind", "gone"}
 
 var _align_sin := 0.0
 var _align_cos := 0.0
 var _align_start := Vector3.ZERO
 var _aligned := false
 
-var health_fill: Panel
-var health_label: Label
-var hurt: ColorRect
-var _msg := ""
-var _msg_until := 0.0
 
 
 func _ready() -> void:
 	ar = true
+	aim_pickup = false   # in the room you walk to the loot
 	super._ready()
 	blast_radius = 2.5
 	my_team = int(info.players.get(Net.my_id(), {"team": 0}).team)
@@ -52,7 +40,6 @@ func _ready() -> void:
 	if info.get("obstacles", false):
 		_build_obstacles(rng)
 	_build_loot(rng)
-	_build_health()
 	Net.hit_received.connect(_on_hit)
 	Net.pose_received.connect(_on_pose)
 	Net.state_changed.connect(func(_id): _refresh_others())
@@ -63,55 +50,13 @@ func _ready() -> void:
 func restart() -> void:
 	super.restart()
 	countdown_end = now + COUNTDOWN
-	grenades = 1
-	weapons[0].reserve = 60
-	weapons[1].reserve = 24
+
+
+func _reset_loot() -> void:
+	pass   # the room's loot comes from the shared seed, built in _ready
 
 
 # ---------------- the world, shared by all phones ----------------
-
-func _build_obstacles(rng: RandomNumberGenerator) -> void:
-	for i in 6:
-		var a := i * TAU / 6.0 + rng.randf_range(-0.3, 0.3)
-		var d := rng.randf_range(2.0, 5.0)
-		var wall := i % 2 == 0
-		var size := Vector3(1.6, 1.0, 0.2) if wall else Vector3(0.8, 0.8, 0.8)
-		var b := Node3D.new()
-		b.position = Vector3(sin(a) * d, size.y / 2.0, cos(a) * d)
-		b.rotation.y = a + (0.0 if wall else rng.randf_range(0, 1))
-		add_child(b)
-		_block(b, Vector3.ZERO, size, Color("#8D8F8A") if wall else Color("#8A6A48"))
-		obstacle_boxes.append({"xform": b.transform, "half": size / 2.0})
-
-
-func _build_loot(rng: RandomNumberGenerator) -> void:
-	var font := load("res://fonts/Almarai-Bold.ttf")
-	for i in 10:
-		var a := i * TAU / 10.0 + rng.randf_range(-0.25, 0.25)
-		var d := rng.randf_range(1.5, 6.0)
-		var pos := Vector3(sin(a) * d, 0.0, cos(a) * d)
-		var kind := "ammo" if i % 2 == 0 else "nade"
-		var node := Node3D.new()
-		node.position = pos
-		add_child(node)
-		if kind == "ammo":
-			_block(node, Vector3(0, 0.07, 0), Vector3(0.28, 0.14, 0.16), Color("#5B6B3A"))
-			_block(node, Vector3(0, 0.145, 0), Vector3(0.29, 0.02, 0.17), Ui.ACCENT)
-		else:
-			_sphere(node, Vector3(0, 0.08, 0), 0.08, _mat(Color("#3E5A3A")))
-		var tag := Label3D.new()
-		tag.text = "ذخيرة" if kind == "ammo" else "نيدة"
-		tag.font = font
-		tag.font_size = 48
-		tag.pixel_size = 0.004
-		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		tag.no_depth_test = true
-		tag.modulate = Color.WHITE
-		tag.outline_size = 8
-		tag.position = Vector3(0, 0.35, 0)
-		node.add_child(tag)
-		loot.append({"node": node, "pos": pos, "kind": kind, "gone": false})
-
 
 func _on_loot_gone(index: int, by: int) -> void:
 	if index < 0 or index >= loot.size():
@@ -121,25 +66,14 @@ func _on_loot_gone(index: int, by: int) -> void:
 	l.node.visible = false
 	if by != Net.my_id():
 		return
-	Sfx.play(Sfx.reload)
-	if l.kind == "ammo":
-		weapons[0].reserve += 30
-		weapons[1].reserve += 12
-		_say("خذيت ذخيرة")
-	else:
-		grenades = mini(4, grenades + 1)
-		_say("خذيت نيدة")
+	_give_loot(l.kind)
 
 
-func _check_loot() -> void:
-	if not alive or tracker == null or not tracker.tracking:
+func _take_loot(i: int) -> void:
+	if not alive:
 		return
-	var eye := cam.global_position
-	for i in loot.size():
-		var l: Dictionary = loot[i]
-		if not l.gone and eye.distance_to(l.pos + Vector3(0, 0.08, 0)) <= PICKUP_DISTANCE:
-			l.gone = true   # ask once; the room maker answers who got it
-			Net.want_loot(i)
+	loot[i].gone = true   # ask once; the room maker answers who got it
+	Net.want_loot(i)
 
 
 # ---------------- the other players ----------------
@@ -253,20 +187,6 @@ func _try_fire() -> void:
 		_shoot_players()
 
 
-## Distance along the ray to the first obstacle, or INF.
-func _obstacle_distance(from: Vector3, dir: Vector3, max_d: float) -> float:
-	var best := INF
-	for o in obstacle_boxes:
-		var inv: Transform3D = o.xform.affine_inverse()
-		var a: Vector3 = inv * from
-		var b: Vector3 = inv * (from + dir * max_d)
-		var box := AABB(-o.half, o.half * 2.0)
-		var hit = box.intersects_segment(a, b)
-		if hit != null:
-			best = minf(best, a.distance_to(hit))
-	return best
-
-
 func _shoot_players() -> void:
 	var from := cam.global_position
 	var dir := -cam.global_basis.z.normalized()
@@ -324,11 +244,7 @@ func _on_blast(p: Vector3) -> void:
 func _on_hit(_from: int, damage: int) -> void:
 	if not alive:
 		return
-	hp = maxf(0.0, hp - damage)
-	last_damage = now
-	hurt.color.a = 0.45
-	Sfx.play(Sfx.hit, 0.7)
-	Settings.vibrate()
+	_hurt(damage)
 	if hp <= 0.0:
 		alive = false
 		fire_held = 0
@@ -352,9 +268,6 @@ func _process(delta: float) -> void:
 	super._process(delta)
 	if over:
 		return
-	# health comes back by itself after 10 seconds without damage
-	if alive and hp < 100.0 and now - last_damage >= REGEN_AFTER:
-		hp = minf(100.0, hp + REGEN_SPEED * delta)
 	if alive and int(hp) != _sent_hp and now >= _state_next:
 		_state_next = now + 0.5
 		_send_hp()
@@ -362,8 +275,6 @@ func _process(delta: float) -> void:
 		_pose_next = now + 0.1
 		var r := cam.global_basis.x
 		Net.send_pose(cam.global_position, atan2(-r.z, r.x))
-	hurt.color.a = maxf(0.0, hurt.color.a - delta * 1.5)
-	_check_loot()
 	_draw_others()
 
 
@@ -392,32 +303,10 @@ func _align() -> void:
 
 # ---------------- interface ----------------
 
-func _build_health() -> void:
-	var root: Control = time_label.get_parent().get_parent()
-	var bg := Ui.box(root, Ui.GLASS, 8)
-	Ui.place(bg, 0, 0, 96, 10, 170, 26)
-	health_fill = Ui.box(bg, Ui.GREEN, 6)
-	Ui.place(health_fill, 0, 0.5, 3, 0, 164, 20)
-	health_label = Ui.fill(Ui.label(bg, "", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
-	hurt = ColorRect.new()
-	hurt.color = Color(1, 0.1, 0.1, 0)
-	hurt.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(Ui.fill(hurt))
-	root.move_child(hurt, 0)
-
-
-func _say(text: String) -> void:
-	_msg = text
-	_msg_until = now + 2.0
-
-
 func _refresh_hud() -> void:
 	super._refresh_hud()
 	time_label.text = "فريقك %d" % Net.alive_count(my_team)
 	score_label.text = "العدو %d" % Net.alive_count(1 - my_team)
-	health_fill.size.x = 164.0 * hp / 100.0
-	health_fill.add_theme_stylebox_override("panel", Ui.style(Ui.GREEN if hp > 35 else Ui.RED, 6))
-	health_label.text = "الصحة %d" % int(hp)
 	if not running and not over:
 		status_label.text = "قفو كامل في نفس البلاصة حتى تبدا اللعبة"
 		if tracker == null:

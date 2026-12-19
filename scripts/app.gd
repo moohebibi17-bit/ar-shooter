@@ -92,13 +92,24 @@ func start_camera() -> void:
 	_start_round(true)
 
 
+## Before training: with or without walls and crates.
 func _start_round(ar: bool) -> void:
+	var root := _new_screen()
+	Ui.place(Ui.label(root, "تدريب بالكاميرا" if ar else "تدريب بلا كاميرا", 24, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 30, 400, 40)
+	Ui.place(Ui.label(root, "تحب نزيدو حواجز؟ (حيوط وصناديق تتخبّى موراهم)", 15, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 80, 500, 26)
+	Ui.place(Ui.button(root, "بلا حواجز", Ui.PANEL, Ui.TEXT, 18, _begin_round.bind(ar, false), 14), 0.5, 0.5, 130, 10, 230, 90)
+	Ui.place(Ui.button(root, "زيد حواجز", Ui.ACCENT, Ui.ON_ACCENT, 18, _begin_round.bind(ar, true), 14), 0.5, 0.5, -130, 10, 230, 90)
+	Ui.place(Ui.button(root, "رجوع", Ui.LINE, Ui.TEXT, 14, show_home), 0.5, 1, 0, -24, 140, 42)
+
+
+func _begin_round(ar: bool, obstacles: bool) -> void:
 	if _menu != null:
 		_menu.queue_free()
 		_menu = null
 	_on_home = false
 	var t := TrainingScene.new()
 	t.ar = ar
+	t.with_obstacles = obstacles
 	t.quit.connect(func():
 		_end_round_node()
 		show_home())
