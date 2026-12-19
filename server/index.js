@@ -18,6 +18,10 @@ const PORT = process.env.PORT || 8080;
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
 const SUPABASE_KEY = process.env.SUPABASE_KEY || "";
 const MAX_ROOM = 8;
+// Supabase keys: the old service_role key is a JWT (eyJ...) and also goes in Authorization;
+// the new secret key (sb_secret_...) goes only in apikey.
+const DB_HEADERS = { apikey: SUPABASE_KEY };
+if (SUPABASE_KEY.startsWith("eyJ")) DB_HEADERS.Authorization = `Bearer ${SUPABASE_KEY}`;
 const MAX_FRIENDS = 100;
 
 // ---------------- storage ----------------
@@ -28,7 +32,7 @@ async function dbGet(id) {
   if (cache.has(id)) return cache.get(id);
   if (!SUPABASE_URL) return null;
   const r = await fetch(`${SUPABASE_URL}/rest/v1/players?id=eq.${encodeURIComponent(id)}&select=data`, {
-    headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` },
+    headers: DB_HEADERS,
   });
   if (!r.ok) throw new Error(`load ${r.status}`);
   const rows = await r.json();
@@ -44,8 +48,7 @@ async function dbPut(p) {
   const r = await fetch(`${SUPABASE_URL}/rest/v1/players`, {
     method: "POST",
     headers: {
-      apikey: SUPABASE_KEY,
-      Authorization: `Bearer ${SUPABASE_KEY}`,
+      ...DB_HEADERS,
       "Content-Type": "application/json",
       Prefer: "resolution=merge-duplicates,return=minimal",
     },
