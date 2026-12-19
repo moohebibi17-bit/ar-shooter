@@ -69,7 +69,7 @@ func _ready() -> void:
 		if rejoining:
 			return   # try again on the next tick
 		leave()
-		left_room.emit("ما قدرناش ندخلو. شوف الكود، ولازم تكونو في نفس الويفي"))
+		left_room.emit("تعذّر الانضمام. تحقق من الرمز، ويجب أن تكونوا على الواي فاي نفسه"))
 	multiplayer.server_disconnected.connect(func():
 		if rejoining:
 			return
@@ -79,7 +79,7 @@ func _ready() -> void:
 			_lost()
 			return
 		leave()
-		left_room.emit("صاحب الروم خرج، الروم تسكّرت"))
+		left_room.emit("غادر المضيف، وأُغلقت الغرفة"))
 
 
 func is_host() -> bool:
@@ -128,7 +128,7 @@ func host_room() -> String:
 	leave()
 	var enet := ENetMultiplayerPeer.new()
 	if enet.create_server(PORT, 7) != OK:
-		return "ما قدرناش نصنعو الروم"
+		return "تعذّر إنشاء الغرفة"
 	_peer = enet
 	multiplayer.multiplayer_peer = _peer
 	players = {1: {"name": Settings.player_name, "team": 0}}
@@ -144,7 +144,7 @@ func host_room() -> String:
 func host_online() -> String:
 	leave()
 	if not Online.is_online():
-		return "ما راكش متصل بالسيرفر. شوف الإنترنت وعاود"
+		return "أنت غير متصل بالخادم. تحقق من الإنترنت وحاول مجددًا"
 	online = true
 	_peer = RelayPeer.new()
 	multiplayer.multiplayer_peer = _peer
@@ -157,9 +157,9 @@ func host_online() -> String:
 func join_online(code: String) -> String:
 	leave()
 	if not Online.is_online():
-		return "ما راكش متصل بالسيرفر. شوف الإنترنت وعاود"
+		return "أنت غير متصل بالخادم. تحقق من الإنترنت وحاول مجددًا"
 	if code.strip_edges().length() != 6 or not code.strip_edges().is_valid_int():
-		return "كود الروم فيه 6 أرقام"
+		return "رمز الغرفة مكوّن من 6 أرقام"
 	online = true
 	_last_code = code.strip_edges()
 	_peer = RelayPeer.new()
@@ -181,10 +181,10 @@ func _on_online_room(_code: String, id: int) -> void:
 func join(ip: String) -> String:
 	leave()
 	if ip == "":
-		return "اكتب كود الروم (رقم)"
+		return "أدخل رمز الغرفة (أرقام)"
 	var enet := ENetMultiplayerPeer.new()
 	if enet.create_client(ip, PORT) != OK:
-		return "ما قدرناش ندخلو"
+		return "تعذّر الانضمام"
 	_quick_timeout(enet, 1)
 	_last_ip = ip
 	_peer = enet
@@ -283,7 +283,7 @@ func _hello(player_name: String, key: String) -> void:
 		_take_back(key, id)
 		return
 	if in_match or players.size() >= MAX_TEAM * 2:
-		_kicked.rpc_id(id, "الروم عامرة ولا الجولة بدات")
+		_kicked.rpc_id(id, "الغرفة ممتلئة أو أن الجولة بدأت")
 		return
 	var counts := team_counts()
 	players[id] = {"name": player_name.left(16), "team": 0 if counts[0] <= counts[1] else 1}
@@ -327,19 +327,19 @@ func _size_name(n: int) -> String:
 		0:
 			return "—"
 		1:
-			return "سولو"
+			return "فردي"
 		2:
-			return "ديو"
+			return "ثنائي"
 		_:
-			return "سكواد (%d)" % n
+			return "فرقة (%d)" % n
 
 
 func can_start() -> String:
 	var c := team_counts()
 	if c[0] == 0 or c[1] == 0:
-		return "لازم لاعب واحد على الأقل في كل فريق"
+		return "يلزم لاعب واحد على الأقل في كل فريق"
 	if c[0] > MAX_TEAM or c[1] > MAX_TEAM:
-		return "أكبر فريق: 4 لاعبين"
+		return "الحد الأقصى للفريق: 4 لاعبين"
 	return ""
 
 
@@ -590,7 +590,7 @@ func _on_tick() -> void:
 	if rejoining:
 		if t >= _rejoin_until:
 			leave()
-			left_room.emit("انقطعت وما قدرتش ترجع للروم في الوقت")
+			left_room.emit("انقطع الاتصال ولم تتمكن من العودة إلى الغرفة في الوقت المحدد")
 			return
 		if t >= _rejoin_next:
 			_rejoin_next = t + 3.0

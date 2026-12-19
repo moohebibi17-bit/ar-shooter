@@ -96,7 +96,7 @@ func _ready() -> void:
 	_info.z_index = 100
 	Ui.place(_info, 0, 1, 8, -2, 600, 14)
 	if OS.get_name() == "Android" and not OS.request_permission("CAMERA"):
-		status_changed.emit.call_deferred("اسمح للعبة باش تستعمل الكاميرا")
+		status_changed.emit.call_deferred("اسمح للعبة باستخدام الكاميرا")
 		get_tree().on_request_permissions_result.connect(_on_permission)
 		return
 	_start.call_deferred()
@@ -121,7 +121,7 @@ func _on_permission(permission: String, granted: bool) -> void:
 	if granted:
 		_start()
 	else:
-		status_changed.emit("بلا الكاميرا ما نقدروش نلعبو هذا الوضع")
+		status_changed.emit("لا يمكن لعب هذا الوضع بدون الكاميرا")
 
 
 func _start() -> void:
@@ -148,14 +148,14 @@ func _start() -> void:
 	if feed == null and feeds.size() > 0:
 		feed = feeds[0]
 	if feed == null:
-		status_changed.emit("ما لقيناش الكاميرا في هذا التيليفون")
+		status_changed.emit("لم يتم العثور على كاميرا في هذا الهاتف")
 		return
 
 	var size := _pick_format()
 	_auto_rot = posmod(roundi(rad_to_deg(feed.feed_transform.get_rotation()) / 90.0), 4)
 	feed.feed_is_active = true
 	if not feed.feed_is_active:
-		status_changed.emit("ما قدرناش نحلّو الكاميرا")
+		status_changed.emit("تعذّر تشغيل الكاميرا")
 		return
 
 	var y_tex := CameraTexture.new()
@@ -218,8 +218,8 @@ func _process(_delta: float) -> void:
 	if tracker != null and tracker.running and now >= _info_next:
 		_info_next = now + 2.0
 		var st: String = tracker.status()
-		_info.text = ("GPU · " if _oes_on else "") + "ARCore %s · %s · ارض %s · عمق %.1f" % [st, "يتبع" if tracker.tracking else "يحوّس",
-				"لقاها" if tracker.floor_found else "-", tracker.center_depth()]
+		_info.text = ("GPU · " if _oes_on else "") + "ARCore %s · %s · الأرض %s · العمق %.1f" % [st, "يتتبّع" if tracker.tracking else "يبحث",
+				"وُجدت" if tracker.floor_found else "-", tracker.center_depth()]
 	if feed != null and now >= _info_next:
 		_info_next = now + 2.0
 		_info.text = "%s · t%d · r%d+%d · c%d%s" % [_format_name, feed.get_datatype(), _auto_rot,

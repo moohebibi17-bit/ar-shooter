@@ -290,9 +290,9 @@ func _inside_obstacle(p: Vector3, pad := 0.0) -> int:
 
 ## What a box can hold: name, a line about it, how many.
 const ITEMS := {
-	"rifle_ammo": ["ذخيرة رشاش", "للرشاش", 30],
-	"pistol_ammo": ["ذخيرة مسدس", "للمسدس", 12],
-	"nade": ["نيدة", "ترميها وتطرطق", 1],
+	"rifle_ammo": ["ذخيرة البندقية", "للبندقية", 30],
+	"pistol_ammo": ["ذخيرة المسدس", "للمسدس", 12],
+	"nade": ["قنبلة", "ارمِها لتنفجر", 1],
 }
 const OPEN_DISTANCE := 1.0    # with ARCore: walk this close to a box to open it (m)
 
@@ -327,7 +327,7 @@ func _build_loot(rng: RandomNumberGenerator) -> void:
 		_block(node, Vector3(0, 0.152, 0), Vector3(0.255, 0.012, 0.155), Color("#46582F"))
 		_block(node, Vector3(0, 0.075, 0), Vector3(0.04, 0.152, 0.152), Ui.ACCENT)
 		var tag := Label3D.new()
-		tag.text = "صندوق"
+		tag.text = "إمدادات"
 		tag.font = font
 		tag.font_size = 40
 		tag.pixel_size = 0.0035
@@ -410,8 +410,8 @@ func _refresh_box_panel() -> void:
 		box_panel.visible = false
 		return
 	box_panel.visible = true
-	Ui.place(Ui.title(box_panel, "صندوق", 16, Ui.TEXT), 1, 0, -16, 8, 200, 28)
-	Ui.place(Ui.label(box_panel, "اضغط على حاجة باش تهزّها", 12, Ui.MUTED), 1, 0, -90, 8, 220, 28)
+	Ui.place(Ui.title(box_panel, "صندوق إمدادات", 16, Ui.TEXT), 1, 0, -16, 8, 200, 28)
+	Ui.place(Ui.label(box_panel, "اضغط على عنصر لأخذه", 12, Ui.MUTED), 1, 0, -90, 8, 220, 28)
 	box_close = Ui.box(box_panel, Color(1, 1, 1, 0.14), Ui.ROUND)
 	Ui.place(box_close, 0, 0, 10, 6, 32, 32)
 	Ui.fill(Ui.label(box_close, "✕", 16, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
@@ -452,7 +452,7 @@ func _take_item(i: int, k: int) -> void:
 	if it.gone:
 		return
 	if it.kind == "nade" and grenades >= MAX_GRENADES:
-		_say("عندك %d نيدات، ما تقدرش تهزّ أكثر" % MAX_GRENADES)
+		_say("لديك %d قنابل، لا يمكنك حمل المزيد" % MAX_GRENADES)
 		return
 	_item_taken(i, k)
 	_give_item(it.kind, it.count)
@@ -482,7 +482,7 @@ func _give_item(kind: String, count: int) -> void:
 			weapons[1].reserve += count
 		"nade":
 			grenades = mini(MAX_GRENADES, grenades + count)
-	_say("خذيت " + ITEMS[kind][0])
+	_say("حصلت على " + ITEMS[kind][0])
 
 
 func _hurt(damage: float) -> void:
@@ -566,7 +566,7 @@ func _build_hud() -> void:
 	Ui.fill(Ui.label(pause_btn, "II", 16, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	var tag := Ui.box(root, Ui.GLASS, 8)
 	Ui.place(tag, 0, 0, 16, 10, 70, 26)
-	Ui.fill(Ui.label(tag, "كاميرا" if ar else "تدريب", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	Ui.fill(Ui.label(tag, "كاميرا" if ar else "التدريب", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 
 	# health, top left
 	var hbg := Ui.box(root, Ui.GLASS, 8)
@@ -582,13 +582,13 @@ func _build_hud() -> void:
 
 	# the game buttons sit where the player put them (settings, controls)
 	var alpha := Settings.button_opacity / 100.0
-	aim_btn = _round_button(root, Ui.GLASS, 3, Color.WHITE, 0, 0, 0, 0, 88, "إيم", 17)
+	aim_btn = _round_button(root, Ui.GLASS, 3, Color.WHITE, 0, 0, 0, 0, 88, "تصويب", 17)
 	fire_btn = _round_button(root, Color(1.0, 0.35, 0.3, 0.85), 3, Color.WHITE, 0, 0, 0, 0, 88)
 	Ui.place(Ui.box(fire_btn, Color.WHITE, Ui.ROUND), 0.5, 0.5, 0, 0, 16, 16)
-	reload_btn = _round_button(root, Ui.GLASS, 2, Color(1, 1, 1, 0.7), 0, 0, 0, 0, 50, "ريلود")
+	reload_btn = _round_button(root, Ui.GLASS, 2, Color(1, 1, 1, 0.7), 0, 0, 0, 0, 50, "تلقيم")
 	nade_btn = _round_button(root, Ui.GLASS, 2, Color(1, 1, 1, 0.7), 0, 0, 0, 0, 50)
 	nade_label = Ui.fill(Ui.title(nade_btn, "", 11, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
-	open_btn = _round_button(root, Color(0.3, 0.76, 0.54, 0.9), 3, Color.WHITE, 0, 0, 0, 0, 64, "افتح", 15)
+	open_btn = _round_button(root, Color(0.3, 0.76, 0.54, 0.9), 3, Color.WHITE, 0, 0, 0, 0, 64, "فتح", 15)
 	open_btn.visible = false
 	for pair in [[aim_btn, "aim"], [fire_btn, "fire"], [reload_btn, "reload"], [nade_btn, "nade"], [open_btn, "open"]]:
 		Settings.lay(pair[0], pair[1])
@@ -686,7 +686,7 @@ func _press(role: String) -> void:
 			if running and alive and grenades > 0:
 				nade_aiming = true   # hold to see where it lands, let go to throw
 			elif running and grenades == 0:
-				_say("ما عندكش نيدات: لقاهم في الأرض")
+				_say("لا توجد قنابل: ابحث عنها على الأرض")
 		"slot0":
 			_switch(0)
 		var r when r.begins_with("card"):
@@ -731,7 +731,7 @@ func _look_ar(delta: float) -> void:
 			tracker = null
 			camera_status = ""
 			return
-		camera_status = "ثبّت «Google Play Services for AR» من البلاي ستور، ورجع" if st == "install" else ""
+		camera_status = "ثبّت «Google Play Services for AR» من متجر Play ثم عُد" if st == "install" else ""
 	if tracker != null and tracker.running:
 		tracker.update(get_viewport().get_visible_rect().size)
 		recoil = lerpf(recoil, 0.0, minf(1.0, delta * 9.0))
@@ -1197,17 +1197,17 @@ func _refresh_hud() -> void:
 	if camera_status != "":
 		status = camera_status
 	elif not running and not over:
-		status = "حرّك التيليفون باش تدور · ولا مرّر صبعك على الشاشة"
+		status = "حرّك الهاتف للالتفاف · أو مرّر إصبعك على الشاشة"
 	elif now < _msg_until:
 		status = _msg
 	elif cw.reloading:
-		status = "ريلود..."
+		status = "جارٍ التلقيم..."
 	elif cw.mag == 0 and cw.reserve == 0:
-		status = "ما بقاش الرصاص: بدّل السلاح"
+		status = "نفدت الذخيرة: بدّل السلاح"
 	elif hp < 100.0 and now - last_damage < REGEN_AFTER:
-		status = "الصحة تطلع بعد %d ثواني" % ceili(REGEN_AFTER - (now - last_damage))
+		status = "تتعافى الصحة بعد %d ثوانٍ" % ceili(REGEN_AFTER - (now - last_damage))
 	status_label.text = status
-	nade_label.text = ("ارمي!" if nade_aiming else "نيدة ×%d" % grenades)
+	nade_label.text = ("ارمِ!" if nade_aiming else "قنبلة ×%d" % grenades)
 	health_fill.size.x = 164.0 * hp / 100.0
 	health_fill.add_theme_stylebox_override("panel", Ui.style(Ui.GREEN if hp > 35 else Ui.RED, 6))
 	health_label.text = "الصحة %d" % int(hp)
@@ -1259,17 +1259,17 @@ func _pause() -> void:
 	if Settings.aim_hold:
 		aiming = false
 	_close_box()
-	var card := _panel("وقفت اللعب", "", 338 if ar else 230)
-	_panel_button(card, 60, "كمّل", Ui.ACCENT, Ui.ON_ACCENT, _resume)
-	_panel_button(card, 114, "عاود من الأول", Ui.LINE, Ui.TEXT, restart)
-	_panel_button(card, 168, "الرئيسية", Ui.LINE, Ui.TEXT, func(): quit.emit())
+	var card := _panel("اللعبة متوقفة", "", 338 if ar else 230)
+	_panel_button(card, 60, "متابعة", Ui.ACCENT, Ui.ON_ACCENT, _resume)
+	_panel_button(card, 114, "إعادة من البداية", Ui.LINE, Ui.TEXT, restart)
+	_panel_button(card, 168, "القائمة الرئيسية", Ui.LINE, Ui.TEXT, func(): quit.emit())
 	if ar:   # if the camera picture shows sideways or upside down
-		_panel_button(card, 222, "الصورة مقلوبة؟ دوّرها", Ui.LINE, Ui.TEXT, func():
+		_panel_button(card, 222, "الصورة مقلوبة؟ قم بتدويرها", Ui.LINE, Ui.TEXT, func():
 			Settings.camera_rotation = (Settings.camera_rotation + 1) % 4
 			Settings.save()
 			if camera_view != null:
 				camera_view.apply_rotation())
-		_panel_button(card, 276, "الألوان غالطين؟ بدّلهم", Ui.LINE, Ui.TEXT, func():
+		_panel_button(card, 276, "الألوان غير صحيحة؟ بدّلها", Ui.LINE, Ui.TEXT, func():
 			Settings.camera_colors = (Settings.camera_colors + 1) % 3
 			Settings.save()
 			if camera_view != null:
@@ -1285,15 +1285,15 @@ func _resume() -> void:
 
 func _show_results(best: bool) -> void:
 	var acc := roundi(100.0 * hits / shots) if shots > 0 else 0
-	var title := "رقم جديد!" if best else ("متّ!" if died else "كمل الوقت")
+	var title := "رقم قياسي جديد!" if best else ("تم إقصاؤك!" if died else "انتهى الوقت")
 	var card := _panel(title, "النقاط %d" % score)
-	var line := Ui.label(card, "ضربات %d من %d   ·   الدقة \u2066%d%%\u2069   ·   في الراس %d" % [hits, shots, acc, heads],
+	var line := Ui.label(card, "الإصابات %d من %d   ·   الدقة \u2066%d%%\u2069   ·   في الرأس %d" % [hits, shots, acc, heads],
 			14, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	Ui.place(line, 0.5, 0, 0, 96, 400, 22)
-	Ui.place(Ui.label(card, "أحسن نتيجة %d" % (Settings.best_camera if ar else Settings.best_training), 13, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER),
+	Ui.place(Ui.label(card, "أفضل نتيجة %d" % (Settings.best_camera if ar else Settings.best_training), 13, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER),
 			0.5, 0, 0, 120, 380, 20)
-	_panel_button(card, 150, "عاود", Ui.ACCENT, Ui.ON_ACCENT, restart)
-	_panel_button(card, 204, "الرئيسية", Ui.LINE, Ui.TEXT, func(): quit.emit())
+	_panel_button(card, 150, "إعادة", Ui.ACCENT, Ui.ON_ACCENT, restart)
+	_panel_button(card, 204, "القائمة الرئيسية", Ui.LINE, Ui.TEXT, func(): quit.emit())
 
 
 func _panel(title: String, big: String, height := 0) -> Control:

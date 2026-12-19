@@ -50,7 +50,7 @@ func _ready() -> void:
 		var p := Engine.get_singleton(AR_PLUGIN)
 		p.connect("google_signed_in", _on_google_token)
 		p.connect("google_failed", func(why: String):
-			sign_in_failed.emit("" if why == "cancel" else "ما قدرناش ندخلو بحساب Google. شوف الإنترنت وعاود"))
+			sign_in_failed.emit("" if why == "cancel" else "تعذّر تسجيل الدخول بحساب Google. تحقق من الإنترنت وحاول مجددًا"))
 	if may_connect():
 		connect_now()
 
@@ -109,10 +109,10 @@ func use_google_client(id: String) -> void:
 ## Opens Google's account picker. Ends with signed_in or sign_in_failed.
 func sign_in_with_google() -> void:
 	if not Engine.has_singleton(AR_PLUGIN):
-		sign_in_failed.emit("الدخول بحساب Google يخدم غير في التيليفون")
+		sign_in_failed.emit("تسجيل الدخول بحساب Google متاح على الهاتف فقط")
 		return
 	if not available() or not accounts_on():
-		sign_in_failed.emit("السيرفر مازال ما وجدش. عاود من بعد")
+		sign_in_failed.emit("الخادم غير جاهز بعد. حاول لاحقًا")
 		return
 	Engine.get_singleton(AR_PLUGIN).googleSignIn(google_client_id())
 
@@ -164,12 +164,12 @@ func is_online() -> bool:
 ## What to show the player about the connection.
 func status_text() -> String:
 	if not available():
-		return "السيرفر مازال ما تحطّش"
+		return "الخادم غير مُعدّ بعد"
 	if accounts_on() and not signed_in_now() and _google_token == "":
-		return "ادخل بحساب Google باش تلعب بالإنترنت"
+		return "سجّل الدخول بحساب Google للعب عبر الإنترنت"
 	if is_online():
 		return "متصل"
-	return "راه يتصل بالسيرفر… (أول مرة تقدر تطول دقيقة)"
+	return "جارٍ الاتصال بالخادم… (قد يستغرق دقيقة في المرة الأولى)"
 
 
 func connect_now() -> void:

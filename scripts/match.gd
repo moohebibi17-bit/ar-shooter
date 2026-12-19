@@ -85,7 +85,7 @@ func _take_item(i: int, k: int) -> void:
 	if it.gone or it.get("asked", false):
 		return
 	if it.kind == "nade" and grenades >= MAX_GRENADES:
-		_say("عندك %d نيدات، ما تقدرش تهزّ أكثر" % MAX_GRENADES)
+		_say("لديك %d قنابل، لا يمكنك حمل المزيد" % MAX_GRENADES)
 		return
 	it.asked = true   # ask once; the room maker answers who got it
 	Net.want_loot(i * 8 + k)
@@ -228,12 +228,12 @@ func _shoot_players() -> void:
 	if best_id < 0:
 		return
 	if _obstacle_distance(from, dir, best_d) < best_d:
-		_say("الحاجز حبس الرصاصة")
+		_say("أوقف الحاجز الرصاصة")
 		return
 	if tracker != null:
 		var wall: float = tracker.center_depth()
 		if wall > 0.0 and wall < best_d - 0.6:
-			_say("كاين حيط بيناتكم")
+			_say("يوجد جدار بينكما")
 			return   # a real wall is in front: the depth camera sees it closer than the player
 	hits += 1
 	if best_head:
@@ -292,7 +292,7 @@ func _on_renamed(old_id: int, new_id: int) -> void:
 func _on_away(id: int, away: bool) -> void:
 	if id == Net.my_id() or not Net.players.has(id):
 		return
-	_say(("%s مقطوع… نستناوه 30 ثانية" if away else "%s رجع") % Net.players[id].name)
+	_say(("انقطع اتصال %s… بانتظاره 30 ثانية" if away else "عاد %s") % Net.players[id].name)
 	_refresh_others()
 
 
@@ -302,19 +302,19 @@ var _lost_card: Control
 func _on_lost() -> void:
 	touches.clear()
 	fire_held = 0
-	var card := _panel("انقطعت", "")
+	var card := _panel("انقطع الاتصال", "")
 	_lost_card = overlay
-	Ui.place(Ui.label(card, "راه يعاود يدخل وحدو… عندك 30 ثانية", 15, Ui.MUTED,
+	Ui.place(Ui.label(card, "جارٍ إعادة الاتصال تلقائيًا… لديك 30 ثانية", 15, Ui.MUTED,
 			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 60, 400, 24)
-	_panel_button(card, 110, "عاود ادخل", Ui.ACCENT, Ui.ON_ACCENT, func(): Net.reconnect_now())
-	_panel_button(card, 164, "خرج من الروم", Ui.LINE, Ui.TEXT, func(): leave_room.emit())
+	_panel_button(card, 110, "إعادة الاتصال", Ui.ACCENT, Ui.ON_ACCENT, func(): Net.reconnect_now())
+	_panel_button(card, 164, "مغادرة الغرفة", Ui.LINE, Ui.TEXT, func(): leave_room.emit())
 
 
 func _on_back() -> void:
 	if overlay != null and overlay == _lost_card:
 		_resume()
 	_lost_card = null
-	_say("رجعت للروم")
+	_say("عدت إلى الغرفة")
 	_refresh_others()
 	_send_hp()
 
@@ -374,15 +374,15 @@ func _refresh_hud() -> void:
 	time_label.text = "فريقك %d" % Net.alive_count(my_team)
 	score_label.text = "العدو %d" % Net.alive_count(1 - my_team)
 	if not running and not over:
-		status_label.text = "قفو كامل في نفس البلاصة حتى تبدا اللعبة"
+		status_label.text = "قفوا جميعًا في المكان نفسه حتى تبدأ المباراة"
 		if tracker == null:
-			status_label.text = "تيليفونك ما فيهش ARCore: ما يقدرش يشوف صحابك"
+			status_label.text = "هاتفك لا يدعم ARCore: لا يمكنه رؤية أصدقائك"
 	elif not alive:
-		status_label.text = "متّ! استنى حتى تكمل الجولة"
+		status_label.text = "تم إقصاؤك! انتظر حتى تنتهي الجولة"
 	elif now < _msg_until:
 		status_label.text = _msg
 	elif hp < 100.0 and now - last_damage < REGEN_AFTER:
-		status_label.text = "الصحة تطلع بعد %d ثواني" % ceili(REGEN_AFTER - (now - last_damage))
+		status_label.text = "تتعافى الصحة بعد %d ثوانٍ" % ceili(REGEN_AFTER - (now - last_damage))
 
 
 func _pause() -> void:
@@ -395,14 +395,14 @@ func _pause() -> void:
 	if Settings.aim_hold:
 		aiming = false
 	_close_box()
-	var card := _panel("الروم", "", 284)
-	_panel_button(card, 60, "كمّل", Ui.ACCENT, Ui.ON_ACCENT, _resume)
-	_panel_button(card, 114, "خرج من الروم", Ui.LINE, Ui.TEXT, func(): leave_room.emit())
-	_panel_button(card, 168, "الصورة مقلوبة؟ دوّرها", Ui.LINE, Ui.TEXT, func():
+	var card := _panel("الغرفة", "", 284)
+	_panel_button(card, 60, "متابعة", Ui.ACCENT, Ui.ON_ACCENT, _resume)
+	_panel_button(card, 114, "مغادرة الغرفة", Ui.LINE, Ui.TEXT, func(): leave_room.emit())
+	_panel_button(card, 168, "الصورة مقلوبة؟ قم بتدويرها", Ui.LINE, Ui.TEXT, func():
 		Settings.camera_rotation = (Settings.camera_rotation + 1) % 4
 		Settings.save()
 		camera_view.apply_rotation())
-	_panel_button(card, 222, "الألوان غالطين؟ بدّلهم", Ui.LINE, Ui.TEXT, func():
+	_panel_button(card, 222, "الألوان غير صحيحة؟ بدّلها", Ui.LINE, Ui.TEXT, func():
 		Settings.camera_colors = (Settings.camera_colors + 1) % 3
 		Settings.save()
 		camera_view.apply_rotation())
@@ -417,8 +417,8 @@ func _on_match_end(winner: int) -> void:
 	var win := winner == my_team
 	if Online.is_online():
 		Online.report_match(win, kills)
-	var card := _panel("ربحتو!" if win else "خسرتو", "ضربات %d" % hits)
-	Ui.place(Ui.label(card, "في الراس %d   ·   ضربتو %d مرة" % [heads, shots], 14, Ui.MUTED,
+	var card := _panel("النصر!" if win else "الهزيمة", "الإصابات %d" % hits)
+	Ui.place(Ui.label(card, "في الرأس %d   ·   أُصبت %d مرة" % [heads, shots], 14, Ui.MUTED,
 			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 100, 400, 22)
-	_panel_button(card, 150, "رجوع للروم", Ui.ACCENT, Ui.ON_ACCENT, func(): quit.emit())
-	_panel_button(card, 204, "خرج", Ui.LINE, Ui.TEXT, func(): leave_room.emit())
+	_panel_button(card, 150, "العودة إلى الغرفة", Ui.ACCENT, Ui.ON_ACCENT, func(): quit.emit())
+	_panel_button(card, 204, "خروج", Ui.LINE, Ui.TEXT, func(): leave_room.emit())

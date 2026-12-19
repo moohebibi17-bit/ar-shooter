@@ -19,13 +19,13 @@ var camera_rotation := 0  # quarter turns the player added, if the picture shows
 # ---- the buttons in the game: where they sit, how big, how see-through
 ## id -> [base width, base height, name shown in the controls screen]
 const BUTTONS := {
-	"aim": [88, 88, "إيم"],
-	"fire": [88, 88, "ضرب"],
-	"reload": [50, 50, "ريلود"],
-	"nade": [50, 50, "نيدة"],
+	"aim": [88, 88, "تصويب"],
+	"fire": [88, 88, "إطلاق"],
+	"reload": [50, 50, "تلقيم"],
+	"nade": [50, 50, "قنبلة"],
 	"slot0": [136, 44, "السلاح 1"],
 	"slot1": [136, 44, "السلاح 2"],
-	"open": [64, 64, "افتح"],
+	"open": [64, 64, "فتح"],
 }
 ## id -> [center x, center y (parts of the screen, 0 to 1), size]
 const DEFAULT_LAYOUT := {

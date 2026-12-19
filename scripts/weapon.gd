@@ -18,7 +18,7 @@ var _next_shot := 0.0
 
 
 static func rifle() -> Weapon:
-	return Weapon.new("رشاش", 30, 90, 10.0, true, 0.9, 1.6, 2.0, Sfx.rifle)
+	return Weapon.new("بندقية", 30, 90, 10.0, true, 0.9, 1.6, 2.0, Sfx.rifle)
 
 
 static func pistol() -> Weapon:

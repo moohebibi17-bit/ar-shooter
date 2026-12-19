@@ -282,7 +282,7 @@ async function onText(ws, msg) {
       try {
         who = await checkGoogleToken(msg.google);
       } catch (e) {
-        return send(ws, { t: "auth_failed", msg: "ما قدرناش نتأكدو من حساب Google. عاود" });
+        return send(ws, { t: "auth_failed", msg: "تعذّر التحقق من حساب Google. حاول مجددًا" });
       }
       const acct = await dbBySub(who.sub);
       if (acct) {
@@ -334,18 +334,18 @@ async function onText(ws, msg) {
     case "add": {
       const f = /^\d{8}$/.test(String(msg.id || "").trim()) ? await dbLive(String(msg.id).trim()) : null;
       const fid = f ? f.id : "";
-      if (!f || fid === me.id) return send(ws, { t: "notice", msg: "ما لقيناش هذا الـ ID" });
-      if (me.friends.includes(fid)) return send(ws, { t: "notice", msg: "راهو صاحبك من قبل" });
+      if (!f || fid === me.id) return send(ws, { t: "notice", msg: "لم يتم العثور على هذا المعرّف" });
+      if (me.friends.includes(fid)) return send(ws, { t: "notice", msg: "هو صديقك بالفعل" });
       if (me.requests.includes(fid)) {
         // they already asked me: this makes us friends
         await makeFriends(me, f);
-        return send(ws, { t: "notice", msg: `ولّيتو صحاب مع ${f.name}` });
+        return send(ws, { t: "notice", msg: `أصبحت صديقًا لـ ${f.name}` });
       }
-      if (f.requests.length >= MAX_FRIENDS) return send(ws, { t: "notice", msg: "ما قدرناش نبعثو الطلب" });
+      if (f.requests.length >= MAX_FRIENDS) return send(ws, { t: "notice", msg: "تعذّر إرسال الطلب" });
       if (!f.requests.includes(me.id)) f.requests.push(me.id);
       await dbPut(f);
       await sendFriends(fid);
-      send(ws, { t: "notice", msg: `بعثنا الطلب لـ ${f.name}` });
+      send(ws, { t: "notice", msg: `تم إرسال الطلب إلى ${f.name}` });
       break;
     }
 
@@ -402,8 +402,8 @@ async function onText(ws, msg) {
     case "join": {
       const code = String(msg.code || "").trim();
       const room = rooms.get(code);
-      if (!room) return send(ws, { t: "join_failed", msg: "ما لقيناش هذي الروم. شوف الكود" });
-      if (room.peers.size + 1 >= MAX_ROOM) return send(ws, { t: "join_failed", msg: "الروم عامرة" });
+      if (!room) return send(ws, { t: "join_failed", msg: "لم يتم العثور على هذه الغرفة. تحقق من الرمز" });
+      if (room.peers.size + 1 >= MAX_ROOM) return send(ws, { t: "join_failed", msg: "الغرفة ممتلئة" });
       leaveRoom(ws);
       const pid = room.next++;
       room.peers.set(pid, ws);
@@ -438,7 +438,7 @@ async function onText(ws, msg) {
       const fid = String(msg.id || "");
       if (!ws.room || !me.friends.includes(fid)) return;
       send(online.get(fid), { t: "invite", from: me.id, name: me.name, code: ws.roomCode });
-      send(ws, { t: "notice", msg: "بعثنا العرض" });
+      send(ws, { t: "notice", msg: "تم إرسال الدعوة" });
       break;
     }
   }
@@ -485,7 +485,7 @@ wss.on("connection", (ws) => {
         await onText(ws, msg);
       } catch (e) {
         console.error("message failed", e);
-        send(ws, { t: "notice", msg: "مشكل في السيرفر، عاود" });
+        send(ws, { t: "notice", msg: "خطأ في الخادم، حاول مجددًا" });
       }
     });
   });
