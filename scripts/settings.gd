@@ -43,6 +43,8 @@ var server_url := ""         # the game's server, as latest.json last said
 var online_id := ""          # your player ID on the server
 var online_token := ""       # proves to the server this phone is you (never shown)
 var room_online := false     # rooms: false = same Wi-Fi, true = mobile data (through the server)
+var account := ""            # "" = not chosen yet, "google" = signed in, "none" = plays without an account (Wi-Fi only)
+var google_client := ""      # the Web client ID (from latest.json): accounts are on when it is set
 var player_key := ""         # stays the same on this phone: lets a room know you when you come back
 var aim_hold := true         # true: hold the aim button to aim; false: tap to turn it on and off
 
@@ -69,6 +71,8 @@ func _ready() -> void:
 		room_online = cfg.get_value("s", "room_online", room_online)
 		online_token = cfg.get_value("s", "otok", online_token)
 		player_key = cfg.get_value("s", "pkey", player_key)
+		account = cfg.get_value("s", "account", account)
+		google_client = cfg.get_value("s", "gclient", google_client)
 	if player_name == "":
 		player_name = "لاعب %d" % randi_range(100, 999)
 	if player_key == "":
@@ -98,6 +102,8 @@ func save() -> void:
 	cfg.set_value("s", "room_online", room_online)
 	cfg.set_value("s", "otok", online_token)
 	cfg.set_value("s", "pkey", player_key)
+	cfg.set_value("s", "account", account)
+	cfg.set_value("s", "gclient", google_client)
 	cfg.save(PATH)
 
 

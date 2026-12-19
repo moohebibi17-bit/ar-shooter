@@ -1,7 +1,8 @@
 # Checks online for a newer build. The newest APK sits on the 'builds' branch of
 # the GitHub repo, next to latest.json: {"build": N, "apk": "<link>", "server": "wss://..."}.
 # "server" is where the game's server lives (profiles, friends, mobile data rooms),
-# so it can be set or moved without a new build.
+# so it can be set or moved without a new build. "google" is the Web client ID for
+# Sign in with Google (accounts are on once it is there).
 extends Node
 
 signal found
@@ -32,6 +33,9 @@ func _on_done(result: int, code: int, _headers: PackedStringArray, body: PackedB
 	var server := str(data.get("server", ""))
 	if server.begins_with("wss://"):
 		Online.use_server(server)
+	var google := str(data.get("google", ""))
+	if google.ends_with(".apps.googleusercontent.com"):
+		Online.use_google_client(google)
 	if available():
 		found.emit()
 

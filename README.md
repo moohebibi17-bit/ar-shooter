@@ -56,6 +56,10 @@ cd android-plugin && ./gradlew assembleRelease copyAar
    - Build: `npm install` · Start: `node index.js` · Plan: Free
    - Environment: `SUPABASE_URL` و `SUPABASE_KEY` (الـ service_role key، **سرّي**: يتحط غير في Render).
 3. العنوان تاع السيرفر (`wss://….onrender.com`) يتحط في `latest.json` في الفرع `builds` تحت `"server"`. اللعبة تقراه وحدها.
+4. **الحسابات (Sign in with Google)**: في Google Cloud Console دير OAuth client تاع Android
+   (`com.arshooter.game` + الـ SHA-1 تاع المفتاح) و OAuth client تاع Web.
+   - الـ Web client ID يتحط في Render تحت `GOOGLE_CLIENT_ID`، وفي `latest.json` تحت `"google"`.
+   - ما دام ماهوش محطوط، اللعب بالإنترنت يخدم بلا حساب كيما قبل.
 
 ## الملفات
 

@@ -29,6 +29,18 @@ import org.godotengine.godot.plugin.GodotPlugin;
 import org.godotengine.godot.plugin.SignalInfo;
 import org.godotengine.godot.plugin.UsedByGodot;
 
+import androidx.credentials.ClearCredentialStateRequest;
+import androidx.credentials.Credential;
+import androidx.credentials.CredentialManager;
+import androidx.credentials.CredentialManagerCallback;
+import androidx.credentials.CustomCredential;
+import androidx.credentials.GetCredentialRequest;
+import androidx.credentials.GetCredentialResponse;
+import androidx.credentials.exceptions.ClearCredentialException;
+import androidx.credentials.exceptions.GetCredentialCancellationException;
+import androidx.credentials.exceptions.GetCredentialException;
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 import com.google.mlkit.vision.barcode.common.Barcode;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
@@ -95,6 +107,8 @@ public class ArShooterAR extends GodotPlugin {
 		Set<SignalInfo> s = new HashSet<>();
 		s.add(new SignalInfo("qr_scanned", String.class));
 		s.add(new SignalInfo("qr_failed", String.class));
+		s.add(new SignalInfo("google_signed_in", String.class, String.class));
+		s.add(new SignalInfo("google_failed", String.class));
 		return s;
 	}
 
@@ -124,6 +138,64 @@ public class ArShooterAR extends GodotPlugin {
 						runOnRenderThread(() -> emitSignal("qr_failed", why));
 					});
 		});
+	}
+
+	/**
+	 * "Sign in with Google" (Credential Manager). webClientId is the Web client ID the
+	 * server checks the token against. Answers google_signed_in(idToken, name) or google_failed(why).
+	 */
+	@UsedByGodot
+	public void googleSignIn(String webClientId) {
+		Activity a = getActivity();
+		if (a == null) {
+			emitSignal("google_failed", "no screen");
+			return;
+		}
+		a.runOnUiThread(() -> {
+			GetSignInWithGoogleOption option = new GetSignInWithGoogleOption.Builder(webClientId).build();
+			GetCredentialRequest request = new GetCredentialRequest.Builder().addCredentialOption(option).build();
+			CredentialManager.create(a).getCredentialAsync(a, request, null, Runnable::run,
+					new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+						@Override
+						public void onResult(GetCredentialResponse r) {
+							Credential c = r.getCredential();
+							if (c instanceof CustomCredential
+									&& GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(c.getType())) {
+								try {
+									GoogleIdTokenCredential g = GoogleIdTokenCredential.createFrom(c.getData());
+									String name = g.getDisplayName() == null ? "" : g.getDisplayName();
+									String token = g.getIdToken();
+									runOnRenderThread(() -> emitSignal("google_signed_in", token, name));
+								} catch (Exception e) {
+									runOnRenderThread(() -> emitSignal("google_failed", "bad answer"));
+								}
+							} else {
+								runOnRenderThread(() -> emitSignal("google_failed", "not google"));
+							}
+						}
+
+						@Override
+						public void onError(@NonNull GetCredentialException e) {
+							String why = e instanceof GetCredentialCancellationException ? "cancel" : e.getClass().getSimpleName() + ": " + e.getMessage();
+							runOnRenderThread(() -> emitSignal("google_failed", why));
+						}
+					});
+		});
+	}
+
+	/** Forget the account on this phone, so next time Google asks which account to use. */
+	@UsedByGodot
+	public void googleSignOut() {
+		Activity a = getActivity();
+		if (a == null) return;
+		CredentialManager.create(a).clearCredentialStateAsync(new ClearCredentialStateRequest(), null, Runnable::run,
+				new CredentialManagerCallback<Void, ClearCredentialException>() {
+					@Override
+					public void onResult(Void v) {}
+
+					@Override
+					public void onError(@NonNull ClearCredentialException e) {}
+				});
 	}
 
 	/** 2 = this phone can use ARCore, 1 = still checking, 0 = it cannot. */

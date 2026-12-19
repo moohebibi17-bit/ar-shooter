@@ -9,6 +9,8 @@ var _menu: CanvasLayer
 var _on_home := false
 var _on_lobby := false
 var _on_profile := false
+var _on_sign_in := false
+var _sign_in_msg := ""
 var _profile_msg := ""
 var _round: Node = null
 var _rooms_box: VBoxContainer
@@ -37,6 +39,18 @@ func _ready() -> void:
 		elif _on_home:
 			show_home())
 	Online.notice.connect(func(t): _toast(t))
+	Online.signed_in.connect(func():
+		if _on_sign_in or _on_profile:
+			_toast("مرحبا %s!" % Settings.player_name)
+			show_home())
+	Online.sign_in_failed.connect(func(text: String):
+		if _on_sign_in:
+			show_sign_in(text)
+		elif text != "":
+			_toast(text))
+	Online.sign_in_needed.connect(func():
+		if _round == null:
+			show_sign_in(""))
 	show_home()
 
 
@@ -47,6 +61,7 @@ func _new_screen() -> Control:
 	add_child(_menu)
 	_on_home = false
 	_on_profile = false
+	_on_sign_in = false
 	var root := Control.new()
 	Ui.fill(root)
 	_menu.add_child(root)
@@ -63,6 +78,9 @@ func _new_screen() -> Control:
 # ---------------- home ----------------
 
 func show_home() -> void:
+	if Online.accounts_on() and Settings.account == "":
+		show_sign_in("")
+		return
 	var root := _new_screen()
 	_on_home = true
 
@@ -183,6 +201,14 @@ func show_room_menu(message: String) -> void:
 				show_room_menu(""),
 			Callable(), 14)
 	Ui.place(how, 0.5, 0, 0, 98, 300, 38)
+
+	if data and Online.accounts_on() and not Online.signed_in_now():
+		var need := Ui.box(root, Ui.PANEL, 16)
+		Ui.place(need, 0.5, 1, 0, -24, 796, 210)
+		_need_account(need, "باش تلعب بالبيانات (بلا ويفي)، لازم تدخل بحساب Google")
+		if message != "":
+			Ui.place(Ui.label(root, message, 14, Ui.RED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 70, 600, 24)
+		return
 
 	# make a room
 	var make := Ui.box(root, Ui.PANEL, 16)
@@ -684,6 +710,39 @@ func _ctl_resize(step: float) -> void:
 	_ctl_draw()
 
 
+# ---------------- account ----------------
+
+## The first page: sign in with Google (to play online), or play without an account.
+func show_sign_in(message := "") -> void:
+	var root := _new_screen()
+	_on_sign_in = true
+	Ui.place(Ui.label(root, GAME_NAME, 30, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 40, 500, 44)
+	var card := Ui.box(root, Ui.PANEL, 16)
+	Ui.place(card, 0.5, 0.5, 0, 20, 520, 250)
+	Ui.place(Ui.label(card, "ادخل بحساب Google باش تلعب بالإنترنت:", 16, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER),
+			0.5, 0, 0, 20, 480, 26)
+	Ui.place(Ui.label(card, "الصحاب، الدعوات، والإحصائيات تاعك يتحفظو حتى إذا بدّلت التيليفون", 13, Ui.MUTED,
+			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 50, 480, 22)
+	Ui.place(Ui.button(card, "ادخل بحساب Google", Ui.ACCENT, Ui.ON_ACCENT, 17, func():
+		show_sign_in("راه يحل حساب Google…")
+		Online.sign_in_with_google()), 0.5, 0, 0, 92, 300, 50)
+	Ui.place(Ui.button(card, "العب بلا حساب", Ui.LINE, Ui.TEXT, 14, func():
+		Settings.account = "none"
+		Settings.save()
+		show_home()), 0.5, 0, 0, 158, 300, 42)
+	Ui.place(Ui.label(card, "بلا حساب: التدريب والروم في نفس الويفي برك", 12, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER),
+			0.5, 0, 0, 208, 480, 20)
+	if message != "":
+		Ui.place(Ui.label(root, message, 14, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 1, 0, -24, 640, 24)
+
+
+## A small card: you need an account for this, with the button.
+func _need_account(parent: Control, text: String) -> void:
+	Ui.place(Ui.label(parent, text, 15, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0.5, 0, -40, 520, 26)
+	Ui.place(Ui.button(parent, "ادخل بحساب Google", Ui.ACCENT, Ui.ON_ACCENT, 16, func(): show_sign_in("")),
+			0.5, 0.5, 0, 14, 280, 48)
+
+
 # ---------------- profile and friends ----------------
 
 ## Your ID (to give to friends), your name, your numbers, and your friends.
@@ -692,6 +751,9 @@ func show_profile() -> void:
 	_on_profile = true
 	Ui.place(Ui.button(root, "رجوع", Ui.PANEL, Ui.TEXT, 14, show_home), 1, 0, -28, 18, 80, 44)
 	Ui.place(Ui.label(root, "البروفايل والصحاب", 22, Ui.TEXT), 1, 0, -122, 18, 320, 44)
+	if Online.accounts_on() and not Online.signed_in_now():
+		_need_account(root, "باش تزيد صحاب وتحفظ الإحصائيات، ادخل بحساب Google")
+		return
 	if not Online.available() or not Online.is_online():
 		Ui.place(Ui.label(root, Online.status_text(), 16, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0.5, 0, 0, 600, 30)
 		if Online.my_id != "":
@@ -732,7 +794,12 @@ func show_profile() -> void:
 		Ui.place(cell, 1, 0, -14 - i * 92, 146, 86, 70)
 		Ui.place(Ui.label(cell, str(int(lines[i][1])), 24, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 6, 86, 34)
 		Ui.place(Ui.label(cell, lines[i][0], 12, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 40, 86, 22)
-	Ui.place(Ui.label(me, "يتحسبو في الروم", 11, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 226, 260, 20)
+	Ui.place(Ui.label(me, "يتحسبو في الروم", 11, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 220, 260, 20)
+	if Online.signed_in_now():
+		Ui.place(Ui.button(me, "خرج من الحساب", Ui.LINE, Ui.TEXT, 13, func():
+			_confirm("تخرج من حساب Google؟ الصحاب والإحصائيات يبقاو محفوظين", func():
+				Online.sign_out()
+				show_sign_in(""))), 0.5, 0, 0, 246, 170, 34)
 
 	# left: friends
 	var fr := Ui.box(root, Ui.PANEL, 14)

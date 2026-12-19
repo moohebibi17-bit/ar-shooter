@@ -9,6 +9,11 @@
 //
 // Profiles are kept in Supabase (table "players", see schema.sql) when SUPABASE_URL and
 // SUPABASE_KEY are set; otherwise only in memory (for testing).
+//
+// Accounts: when GOOGLE_CLIENT_ID is set (the Web client ID from Google Cloud), a phone
+// signs in once with a Google ID token; the server checks it (signature, aud, exp) and links
+// the profile to the Google "sub". After that the phone uses its game id + token. Only the
+// sub and the name are kept: no email, no picture.
 
 const http = require("http");
 const crypto = require("crypto");
@@ -23,6 +28,8 @@ const MAX_ROOM = 8;
 const DB_HEADERS = { apikey: SUPABASE_KEY };
 if (SUPABASE_KEY.startsWith("eyJ")) DB_HEADERS.Authorization = `Bearer ${SUPABASE_KEY}`;
 const MAX_FRIENDS = 100;
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
+const GOOGLE_CERTS_URL = process.env.GOOGLE_CERTS_URL || "https://www.googleapis.com/oauth2/v3/certs";
 
 // ---------------- storage ----------------
 
@@ -57,6 +64,105 @@ async function dbPut(p) {
   if (!r.ok) console.error("save failed", r.status, await r.text());
 }
 
+// the profile with this Google account, or null
+async function dbBySub(sub) {
+  for (const p of cache.values()) if (p.google_sub === sub && !p.merged_into) return p;
+  if (!SUPABASE_URL) return null;
+  const r = await fetch(
+    `${SUPABASE_URL}/rest/v1/players?data->>google_sub=eq.${encodeURIComponent(sub)}&select=data`,
+    { headers: DB_HEADERS });
+  if (!r.ok) throw new Error(`find ${r.status}`);
+  const rows = (await r.json()).map((x) => x.data).filter((p) => !p.merged_into);
+  if (rows.length === 0) return null;
+  cache.set(rows[0].id, rows[0]);
+  return rows[0];
+}
+
+// an old profile moved into a Google one points to it
+async function dbLive(id) {
+  let p = await dbGet(id);
+  if (p && p.merged_into) p = await dbGet(p.merged_into);
+  return p;
+}
+
+// ---------------- Google sign-in ----------------
+
+let googleKeys = { at: 0, keys: [] };
+
+async function googleKey(kid) {
+  const fresh = Date.now() - googleKeys.at < 3600 * 1000;
+  let k = fresh && googleKeys.keys.find((x) => x.kid === kid);
+  if (k) return k;
+  const r = await fetch(GOOGLE_CERTS_URL);
+  if (!r.ok) throw new Error(`google keys ${r.status}`);
+  googleKeys = { at: Date.now(), keys: (await r.json()).keys || [] };
+  return googleKeys.keys.find((x) => x.kid === kid) || null;
+}
+
+function b64json(part) {
+  return JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+}
+
+// Checks a Google ID token: Google's signature, for our app, not expired.
+// Returns { sub, name } or throws with a reason.
+async function checkGoogleToken(token) {
+  const parts = String(token || "").split(".");
+  if (parts.length !== 3) throw new Error("shape");
+  const head = b64json(parts[0]);
+  if (head.alg !== "RS256") throw new Error("alg");
+  const jwk = await googleKey(head.kid);
+  if (!jwk) throw new Error("key");
+  const key = crypto.createPublicKey({ key: jwk, format: "jwk" });
+  const ok = crypto.verify("RSA-SHA256", Buffer.from(parts[0] + "." + parts[1]),
+    key, Buffer.from(parts[2], "base64url"));
+  if (!ok) throw new Error("signature");
+  const c = b64json(parts[1]);
+  const now = Date.now() / 1000;
+  if (c.iss !== "accounts.google.com" && c.iss !== "https://accounts.google.com") throw new Error("iss");
+  if (c.aud !== GOOGLE_CLIENT_ID) throw new Error("aud");
+  if (!(c.exp > now - 60)) throw new Error("expired");
+  if (c.iat && c.iat > now + 300) throw new Error("iat");
+  if (!c.sub) throw new Error("sub");
+  return { sub: String(c.sub), name: c.name || "" };
+}
+
+// The old profile (played before accounts) goes into the Google one: friends, requests, numbers.
+async function mergeInto(acct, old) {
+  for (const fid of old.friends) {
+    if (fid === acct.id) continue;
+    if (!acct.friends.includes(fid)) acct.friends.push(fid);
+    const f = await dbGet(fid);
+    if (!f) continue;
+    f.friends = f.friends.filter((x) => x !== old.id);
+    if (!f.friends.includes(acct.id)) f.friends.push(acct.id);
+    f.requests = f.requests.filter((x) => x !== old.id && x !== acct.id);
+    await dbPut(f);
+  }
+  for (const rid of old.requests) {
+    if (rid !== acct.id && !acct.friends.includes(rid) && !acct.requests.includes(rid)) acct.requests.push(rid);
+  }
+  acct.requests = acct.requests.filter((x) => !acct.friends.includes(x));
+  for (const k of ["matches", "wins", "kills"]) acct.stats[k] += old.stats[k] || 0;
+  old.friends = [];
+  old.requests = [];
+  old.merged_into = acct.id;
+  old.token = crypto.randomBytes(24).toString("hex");
+  await dbPut(old);
+  await dbPut(acct);
+}
+
+function newProfile(id, name) {
+  return {
+    id,
+    token: crypto.randomBytes(24).toString("hex"),
+    name: cleanName(name),
+    friends: [],
+    requests: [],
+    stats: { matches: 0, wins: 0, kills: 0 },
+    created: Date.now(),
+  };
+}
+
 async function newId() {
   for (;;) {
     const id = String(crypto.randomInt(10000000, 100000000)); // 8 digits
@@ -88,7 +194,7 @@ async function friendsList(p) {
   }
   const requests = [];
   for (const rid of p.requests) {
-    const r = await dbGet(rid);
+    const r = await dbLive(rid);
     if (r) requests.push({ id: rid, name: r.name });
   }
   return { t: "friends", list, requests };
@@ -168,18 +274,35 @@ async function onText(ws, msg) {
     let fresh = false;
     if (msg.id && msg.token) {
       p = await dbGet(String(msg.id));
-      if (p && p.token !== msg.token) p = null;
+      if (p && (p.token !== msg.token || p.merged_into)) p = null;
+    }
+    if (GOOGLE_CLIENT_ID && msg.google) {
+      // signing in with Google (the first time on this phone, or again after signing out)
+      let who;
+      try {
+        who = await checkGoogleToken(msg.google);
+      } catch (e) {
+        return send(ws, { t: "auth_failed", msg: "ما قدرناش نتأكدو من حساب Google. عاود" });
+      }
+      const acct = await dbBySub(who.sub);
+      if (acct) {
+        if (p && p.id !== acct.id && !p.google_sub) await mergeInto(acct, p);
+        p = acct;
+      } else if (p && !p.google_sub) {
+        p.google_sub = who.sub;   // the old profile keeps its number
+        await dbPut(p);
+      } else {
+        p = newProfile(await newId(), who.name || msg.name);
+        p.google_sub = who.sub;
+        await dbPut(p);
+      }
+      fresh = true;   // send the token: this phone may not have it
+    } else if (GOOGLE_CLIENT_ID && !(p && p.google_sub)) {
+      // accounts are on: playing online needs a Google sign-in
+      return send(ws, { t: "sign_in_needed" });
     }
     if (!p) {
-      p = {
-        id: await newId(),
-        token: crypto.randomBytes(24).toString("hex"),
-        name: cleanName(msg.name),
-        friends: [],
-        requests: [],
-        stats: { matches: 0, wins: 0, kills: 0 },
-        created: Date.now(),
-      };
+      p = newProfile(await newId(), msg.name);
       fresh = true;
       await dbPut(p);
     }
@@ -209,8 +332,8 @@ async function onText(ws, msg) {
       break;
 
     case "add": {
-      const fid = String(msg.id || "").trim();
-      const f = /^\d{8}$/.test(fid) ? await dbGet(fid) : null;
+      const f = /^\d{8}$/.test(String(msg.id || "").trim()) ? await dbLive(String(msg.id).trim()) : null;
+      const fid = f ? f.id : "";
       if (!f || fid === me.id) return send(ws, { t: "notice", msg: "ما لقيناش هذا الـ ID" });
       if (me.friends.includes(fid)) return send(ws, { t: "notice", msg: "راهو صاحبك من قبل" });
       if (me.requests.includes(fid)) {
@@ -228,8 +351,10 @@ async function onText(ws, msg) {
 
     case "accept": {
       const fid = String(msg.id || "");
-      const f = await dbGet(fid);
-      if (!f || !me.requests.includes(fid)) return;
+      if (!me.requests.includes(fid)) return;
+      const f = await dbLive(fid);
+      if (!f || f.id === me.id) return;
+      me.requests = me.requests.filter((x) => x !== fid);
       await makeFriends(me, f);
       break;
     }
