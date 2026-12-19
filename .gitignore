@@ -14,3 +14,7 @@ SECRETS-not-in-git/
 android-plugin/build/
 android-plugin/.gradle/
 android-plugin/local.properties
+
+# server and test scratch
+server/node_modules/
+/_tt/

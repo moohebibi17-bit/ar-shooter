@@ -1,4 +1,5 @@
-# Rooms on the same Wi-Fi: one phone makes the room, the others join with its code.
+# Rooms: on the same Wi-Fi, or over mobile data through the server (online = true).
+# One phone makes the room, the others join with its code.
 # The phone that made the room decides (teams, loot, who won); the others follow.
 extends Node
 
@@ -21,7 +22,11 @@ var obstacles := false
 var in_match := false
 var found := {}           # rooms seen on the Wi-Fi: ip -> {"name", "count", "time"}
 
-var _peer: ENetMultiplayerPeer
+const RelayPeer := preload("res://scripts/relay_peer.gd")
+
+## true: this room goes through the server (mobile data), not the Wi-Fi
+var online := false
+var _peer: MultiplayerPeer
 var _udp_out: PacketPeerUDP
 var _udp_in: PacketPeerUDP
 var _beacon_next := 0.0
@@ -31,7 +36,14 @@ var _loot_taken := {}
 func _ready() -> void:
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
-	multiplayer.connected_to_server.connect(func(): _hello.rpc_id(1, Settings.player_name))
+	multiplayer.connected_to_server.connect(func():
+		if not multiplayer.is_server():
+			_hello.rpc_id(1, Settings.player_name))
+	Online.room_ready.connect(_on_online_room)
+	Online.join_failed.connect(func(text):
+		if online:
+			leave()
+			left_room.emit(text))
 	multiplayer.connection_failed.connect(func():
 		leave()
 		left_room.emit("ما قدرناش ندخلو. شوف الكود، ولازم تكونو في نفس الويفي"))
@@ -67,6 +79,8 @@ func local_ip() -> String:
 ## The room code is the last number of the address: the others are on the same Wi-Fi,
 ## so they already share the first three.
 func room_code() -> String:
+	if online:
+		return Online.room_code if Online.room_code != "" else "…"
 	var ip := local_ip()
 	return ip.rsplit(".", true, 1)[1] if ip != "" else "?"
 
@@ -82,10 +96,10 @@ func code_to_ip(code: String) -> String:
 
 func host_room() -> String:
 	leave()
-	_peer = ENetMultiplayerPeer.new()
-	if _peer.create_server(PORT, 7) != OK:
-		_peer = null
+	var enet := ENetMultiplayerPeer.new()
+	if enet.create_server(PORT, 7) != OK:
 		return "ما قدرناش نصنعو الروم"
+	_peer = enet
 	multiplayer.multiplayer_peer = _peer
 	players = {1: {"name": Settings.player_name, "team": 0}}
 	obstacles = false
@@ -96,14 +110,51 @@ func host_room() -> String:
 	return ""
 
 
+## A room over mobile data: the server gives the code.
+func host_online() -> String:
+	leave()
+	if not Online.is_online():
+		return "ما راكش متصل بالسيرفر. شوف الإنترنت وعاود"
+	online = true
+	_peer = RelayPeer.new()
+	multiplayer.multiplayer_peer = _peer
+	players = {}
+	obstacles = false
+	Online.host_room()
+	return ""
+
+
+func join_online(code: String) -> String:
+	leave()
+	if not Online.is_online():
+		return "ما راكش متصل بالسيرفر. شوف الإنترنت وعاود"
+	if code.strip_edges().length() != 6 or not code.strip_edges().is_valid_int():
+		return "كود الروم فيه 6 أرقام"
+	online = true
+	_peer = RelayPeer.new()
+	multiplayer.multiplayer_peer = _peer
+	Online.join_room(code)
+	return ""
+
+
+## The server answered with our place in the room.
+func _on_online_room(_code: String, id: int) -> void:
+	if not online or _peer == null:
+		return
+	_peer.start(id)
+	if id == 1:
+		players = {1: {"name": Settings.player_name, "team": 0}}
+	room_changed.emit()
+
+
 func join(ip: String) -> String:
 	leave()
 	if ip == "":
 		return "اكتب كود الروم (رقم)"
-	_peer = ENetMultiplayerPeer.new()
-	if _peer.create_client(ip, PORT) != OK:
-		_peer = null
+	var enet := ENetMultiplayerPeer.new()
+	if enet.create_client(ip, PORT) != OK:
 		return "ما قدرناش ندخلو"
+	_peer = enet
 	multiplayer.multiplayer_peer = _peer
 	return ""
 
@@ -113,6 +164,7 @@ func leave() -> void:
 		_peer.close()
 		_peer = null
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	online = false
 	_udp_out = null
 	players.clear()
 	state.clear()

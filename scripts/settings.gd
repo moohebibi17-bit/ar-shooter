@@ -39,6 +39,8 @@ const DEFAULT_LAYOUT := {
 }
 var layout := {}
 var button_opacity := 100    # 30 to 100
+var online_id := ""          # your player ID on the server
+var online_token := ""       # proves to the server this phone is you (never shown)
 var aim_hold := true         # true: hold the aim button to aim; false: tap to turn it on and off
 
 
@@ -59,6 +61,8 @@ func _ready() -> void:
 		layout = cfg.get_value("s", "layout", layout)
 		button_opacity = cfg.get_value("s", "btn_alpha", button_opacity)
 		aim_hold = cfg.get_value("s", "aim_hold", aim_hold)
+		online_id = cfg.get_value("s", "oid", online_id)
+		online_token = cfg.get_value("s", "otok", online_token)
 	if player_name == "":
 		player_name = "لاعب %d" % randi_range(100, 999)
 	apply()
@@ -80,6 +84,8 @@ func save() -> void:
 	cfg.set_value("s", "layout", layout)
 	cfg.set_value("s", "btn_alpha", button_opacity)
 	cfg.set_value("s", "aim_hold", aim_hold)
+	cfg.set_value("s", "oid", online_id)
+	cfg.set_value("s", "otok", online_token)
 	cfg.save(PATH)
 
 

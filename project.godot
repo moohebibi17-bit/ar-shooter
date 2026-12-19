@@ -16,6 +16,7 @@ boot_splash/show_image=false
 Settings="*res://scripts/settings.gd"
 Sfx="*res://scripts/sfx.gd"
 Updater="*res://scripts/updater.gd"
+Online="*res://scripts/online.gd"
 Net="*res://scripts/net.gd"
 
 [display]
