@@ -98,7 +98,10 @@ func show_home() -> void:
 	Ui.place(br, 1, 1, -28, -24, 430, 258)
 	Ui.place(Ui.label(br, "بالكاميرا (AR) · سولو، ديو ولا سكواد", 14, Ui.ON_ACCENT), 1, 0, -22, 18, 390, 24)
 	Ui.place(Ui.label(br, "الروم مع صحابك", 34, Ui.ON_ACCENT), 1, 0.5, -22, -14, 380, 48)
-	Ui.place(Ui.label(br, "كونو في نفس البلاصة · ويفي ولا بيانات", 14, Ui.ON_ACCENT), 1, 0.5, -22, 22, 380, 24)
+	var room_note := "كونو في نفس البلاصة · ويفي ولا بيانات"
+	if Online.accounts_on() and not Online.signed_in_now():
+		room_note = "تحتاج حساب Google"
+	Ui.place(Ui.label(br, room_note, 14, Ui.ON_ACCENT), 1, 0.5, -22, 22, 380, 24)
 	var go := Ui.box(br, Ui.ON_ACCENT, 10)
 	Ui.place(go, 1, 1, -22, -20, 110, 42)
 	Ui.fill(Ui.label(go, "ادخل", 16, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER))
@@ -172,6 +175,10 @@ func show_room_menu(message: String) -> void:
 	Net.leave()
 	Ui.place(Ui.button(root, "رجوع", Ui.PANEL, Ui.TEXT, 14, show_home), 1, 0, -28, 18, 80, 44)
 	Ui.place(Ui.label(root, "الروم", 22, Ui.TEXT), 1, 0, -122, 18, 300, 44)
+	# without an account: training only (no rooms, Wi-Fi or mobile data)
+	if Online.accounts_on() and not Online.signed_in_now():
+		_need_account(root, "الروم (ويفي ولا بيانات) تحتاج حساب. بلا حساب تقدر تلعب التدريب برك")
+		return
 
 	# your name
 	var name_edit := LineEdit.new()
@@ -201,14 +208,6 @@ func show_room_menu(message: String) -> void:
 				show_room_menu(""),
 			Callable(), 14)
 	Ui.place(how, 0.5, 0, 0, 98, 300, 38)
-
-	if data and Online.accounts_on() and not Online.signed_in_now():
-		var need := Ui.box(root, Ui.PANEL, 16)
-		Ui.place(need, 0.5, 1, 0, -24, 796, 210)
-		_need_account(need, "باش تلعب بالبيانات (بلا ويفي)، لازم تدخل بحساب Google")
-		if message != "":
-			Ui.place(Ui.label(root, message, 14, Ui.RED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 70, 600, 24)
-		return
 
 	# make a room
 	var make := Ui.box(root, Ui.PANEL, 16)
@@ -394,6 +393,8 @@ func _show_qr(link: String) -> void:
 
 ## A QR code was read: get into that room.
 func _on_qr_scanned(text: String) -> void:
+	if Online.accounts_on() and not Online.signed_in_now():
+		return
 	var how := parse_room_link(text)
 	if how.is_empty():
 		_toast("هذا ماشي QR تاع روم AR Shooter")
@@ -730,7 +731,7 @@ func show_sign_in(message := "") -> void:
 		Settings.account = "none"
 		Settings.save()
 		show_home()), 0.5, 0, 0, 158, 300, 42)
-	Ui.place(Ui.label(card, "بلا حساب: التدريب والروم في نفس الويفي برك", 12, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER),
+	Ui.place(Ui.label(card, "بلا حساب: التدريب برك", 12, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER),
 			0.5, 0, 0, 208, 480, 20)
 	if message != "":
 		Ui.place(Ui.label(root, message, 14, Ui.ACCENT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 1, 0, -24, 640, 24)
