@@ -34,10 +34,25 @@ var _welcomed := false
 
 func _ready() -> void:
 	my_id = Settings.online_id
+	if server_url == "":
+		server_url = Settings.server_url
 	if OS.get_environment("ARSHOOTER_SERVER") != "":
 		server_url = OS.get_environment("ARSHOOTER_SERVER")
 	if available():
 		connect_now()
+
+
+## The address from latest.json: remember it, and (re)connect if it changed.
+func use_server(url: String) -> void:
+	if url == server_url or OS.get_environment("ARSHOOTER_SERVER") != "":
+		return
+	server_url = url
+	Settings.server_url = url
+	Settings.save()
+	if _ws != null:
+		_ws.close()
+		_ws = null
+	connect_now()
 
 
 func available() -> bool:

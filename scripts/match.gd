@@ -16,6 +16,7 @@ var my_team := 0
 var _sent_hp := 100
 var _state_next := 0.0
 var _pose_next := 0.0
+var kills := 0          # for your profile
 
 var others := {}        # id -> {"pos", "yaw", "node", "parts", "team"}
 
@@ -238,6 +239,7 @@ func _shoot_players() -> void:
 	# you hit your friend: a light buzz, a bit more for the head, longer if it ends him
 	var their_hp: int = Net.state.get(best_id, {"hp": 100}).hp
 	if dmg >= their_hp:
+		kills += 1
 		Settings.vibrate(120, 0.6)
 	elif best_head:
 		Settings.vibrate(45, 0.45)
@@ -254,7 +256,10 @@ func _on_blast(p: Vector3) -> void:
 		var center := Vector3(o.pos.x, o.pos.y * 0.5, o.pos.z)
 		var d := center.distance_to(p)
 		if d <= blast_radius:
-			Net.send_hit(id, int(90.0 * (1.0 - d / blast_radius)) + 10)
+			var dmg := int(90.0 * (1.0 - d / blast_radius)) + 10
+			if Net.state.get(id, {"alive": false}).alive and dmg >= int(Net.state[id].hp):
+				kills += 1
+			Net.send_hit(id, dmg)
 
 
 func _on_hit(_from: int, damage: int) -> void:
@@ -365,6 +370,8 @@ func _on_match_end(winner: int) -> void:
 	touches.clear()
 	fire_held = 0
 	var win := winner == my_team
+	if Online.is_online():
+		Online.report_match(win, kills)
 	var card := _panel("ربحتو!" if win else "خسرتو", "ضربات %d" % hits)
 	Ui.place(Ui.label(card, "في الراس %d   ·   ضربتو %d مرة" % [heads, shots], 14, Ui.MUTED,
 			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 100, 400, 22)

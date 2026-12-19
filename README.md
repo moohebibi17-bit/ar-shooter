@@ -46,6 +46,17 @@ GODOT=/path/to/godot tools/build_apk.sh --local   # يبني برك
 cd android-plugin && ./gradlew assembleRelease copyAar
 ```
 
+## السيرفر (البروفايل، الصحاب، والروم بالبيانات)
+
+الكود في `server/` (Node.js). يحفظ اللاعبين في Supabase.
+
+1. **Supabase**: دير مشروع، وفي SQL Editor شغّل `server/schema.sql`.
+2. **Render**: New → Web Service → الريبو هذا (Public Git repository).
+   - Root Directory: `server`
+   - Build: `npm install` · Start: `node index.js` · Plan: Free
+   - Environment: `SUPABASE_URL` و `SUPABASE_KEY` (الـ service_role key، **سرّي**: يتحط غير في Render).
+3. العنوان تاع السيرفر (`wss://….onrender.com`) يتحط في `latest.json` في الفرع `builds` تحت `"server"`. اللعبة تقراه وحدها.
+
 ## الملفات
 
 - `scripts/app.gd`: الرئيسية والإعدادات
@@ -53,6 +64,8 @@ cd android-plugin && ./gradlew assembleRelease copyAar
 - `scripts/match.gd`: الماتش في الروم
 - `scripts/net.gd`: الشبكة (الروم، الفرق، اللوت)
 - `scripts/ar_tracker.gd`: يقرا ARCore من البلوقين
+- `scripts/online.gd`: الاتصال بالسيرفر (البروفايل، الصحاب، العروض)
+- `scripts/relay_peer.gd`: الروم بالبيانات عبر السيرفر
 - `scripts/weapon.gd`: السلاح (المخزن، الريلود، السرعة)
 - `scripts/settings.gd`، `scripts/sfx.gd`، `scripts/updater.gd`: الإعدادات، الصوت، التحديثات
 - `scripts/ui.gd`: الألوان وأدوات الواجهة
