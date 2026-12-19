@@ -1,0 +1,71 @@
+# Builds the iPhone version on a Mac in GitHub's cloud and puts it on the
+# "ios-latest" release as ArShooter.ipa (not signed: it is signed on the
+# player's own computer when installing, e.g. with Sideloader and a free Apple ID).
+name: iOS build
+
+on:
+  push:
+    branches: [main]
+    paths: ["scripts/**", "project.godot", "export_presets.cfg", "fonts/**", "icon.svg", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    runs-on: macos-15
+    env:
+      GODOT_VERSION: "4.8-stable"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get Godot and its export templates
+        run: |
+          base=https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION
+          curl -sSLfo godot.zip "$base/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          curl -sSLfo templates.tpz "$base/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          unzip -q godot.zip
+          ver="${GODOT_VERSION/-/.}"
+          dir="$HOME/Library/Application Support/Godot/export_templates/$ver"
+          mkdir -p "$dir"
+          unzip -q templates.tpz "templates/ios.zip" "templates/version.txt"
+          mv templates/* "$dir/"
+          echo "GODOT=$PWD/Godot.app/Contents/MacOS/Godot" >> $GITHUB_ENV
+
+      - name: Export the Xcode project
+        run: |
+          set -o pipefail
+          build=$(grep -oE '[0-9]+' scripts/build_info.gd | tail -1)
+          sed -i '' -E "s/^application\/version=.*/application\/version=\"$build\"/; s/^application\/short_version=.*/application\/short_version=\"0.$build\"/" export_presets.cfg
+          mkdir -p build/ios
+          "$GODOT" --headless --path . --import > import.log 2>&1 || true
+          "$GODOT" --headless --path . --export-release "iOS" build/ios/ArShooter.ipa 2>&1 | tee export.log
+          ls -la build/ios
+
+      - name: Build the app (no signing)
+        run: |
+          set -o pipefail
+          cd build/ios
+          proj=$(ls -d *.xcodeproj | head -1)
+          scheme="${proj%.xcodeproj}"
+          xcodebuild -project "$proj" -scheme "$scheme" -configuration Release \
+            -sdk iphoneos -destination "generic/platform=iOS" \
+            -derivedDataPath dd CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee ../../xcode.log | tail -40
+          app=$(find dd/Build/Products -name "*.app" -maxdepth 3 | head -1)
+          mkdir -p Payload
+          cp -R "$app" Payload/
+          zip -qry ../ArShooter.ipa Payload
+          ls -la ../ArShooter.ipa
+
+      - name: Put it on the ios-latest release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view ios-latest >/dev/null 2>&1 || gh release create ios-latest --title "iPhone (latest)" --notes "Unsigned iPhone build. Install with Sideloader and a free Apple ID." --prerelease
+          cat export.log xcode.log 2>/dev/null | tail -300 > build.log || true
+          files="build.log"
+          [ -f build/ArShooter.ipa ] && files="$files build/ArShooter.ipa"
+          gh release upload ios-latest $files --clobber
