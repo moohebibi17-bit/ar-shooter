@@ -56,7 +56,6 @@ var grenades := 0
 var nade_aiming := false   # the grenade button is held: show where it will land
 var nade_marker: MeshInstance3D
 var blast_radius := BLAST_RADIUS
-var nade_dots: MultiMeshInstance3D   # the dotted arc while you hold the grenade button
 
 ## add a few walls and crates (chosen before the round)
 var with_obstacles := false
@@ -132,6 +131,8 @@ var _style_aim_off := Ui.style(Ui.GLASS, Ui.ROUND, 3, Color.WHITE)
 
 func _ready() -> void:
 	_rng.randomize()
+	if ar:
+		blast_radius = 2.5   # a real place is small
 	_build_world()
 	cam = Camera3D.new()
 	cam.position = EYE
@@ -1074,55 +1075,21 @@ func _update_nade_marker() -> void:
 		var m := StandardMaterial3D.new()
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		m.albedo_color = Color(1.0, 0.35, 0.3, 0.35)
+		m.albedo_color = Color(1.0, 0.25, 0.2, 0.75)
 		m.no_depth_test = true
 		nade_marker.material_override = m
 		nade_marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(nade_marker)
-		# the dotted arc
-		var dot_mesh := SphereMesh.new()
-		dot_mesh.radius = 0.03 if ar else 0.06
-		dot_mesh.height = dot_mesh.radius * 2.0
-		dot_mesh.radial_segments = 6
-		dot_mesh.rings = 3
-		var dm := StandardMaterial3D.new()
-		dm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		dm.albedo_color = Color(1, 1, 1, 0.9)
-		dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		dm.no_depth_test = true
-		dot_mesh.material = dm
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = dot_mesh
-		mm.instance_count = 40
-		nade_dots = MultiMeshInstance3D.new()
-		nade_dots.multimesh = mm
-		nade_dots.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(nade_dots)
 	var show := nade_aiming and grenades > 0 and alive
 	nade_marker.visible = show
-	nade_dots.visible = show
 	if not show:
 		return
 	var path := _nade_path()
 	var end := path[path.size() - 1]
 	nade_marker.position = Vector3(end.x, 0.02, end.z)
-	nade_marker.scale = Vector3(blast_radius, 1, blast_radius)
-	# dots along the flight until it first lands (skip the bit right in front of the eye)
-	var mm := nade_dots.multimesh
-	var last := path.size() - 1
-	for i in range(4, path.size()):
-		if path[i].y <= 0.071:
-			last = i
-			break
-	var shown := 0
-	var step := maxi(1, int(ceil(float(last - 4) / mm.instance_count)))
-	for i in range(4, last + 1, step):
-		if shown >= mm.instance_count:
-			break
-		mm.set_instance_transform(shown, Transform3D(Basis(), path[i]))
-		shown += 1
-	mm.visible_instance_count = shown
+	# a small spot, only where it lands (the blast is bigger)
+	var r := 0.18 if ar else 0.45
+	nade_marker.scale = Vector3(r, 1, r)
 
 
 func _throw_grenade() -> void:
