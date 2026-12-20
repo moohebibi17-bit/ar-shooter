@@ -3,8 +3,8 @@ class_name Ui
 extends RefCounted
 
 const BG := Color("#0B0E0D")
-const PANEL := Color("#141A17")
-const PANEL_2 := Color("#1C2420")
+const PANEL := Color("#141A17D9")   # a bit see-through over the background
+const PANEL_2 := Color("#1C2420E6")
 const LINE := Color("#2B3530")
 const ACCENT := Color("#F5B82E")
 const ON_ACCENT := Color("#1A1203")

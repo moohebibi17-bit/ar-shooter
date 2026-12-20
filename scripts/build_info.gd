@@ -2,4 +2,4 @@
 class_name BuildInfo
 extends RefCounted
 
-const BUILD := 17
+const BUILD := 18

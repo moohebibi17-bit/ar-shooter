@@ -3,6 +3,7 @@ extends Node
 
 const GAME_NAME := "AR Shooter"
 const TrainingScene := preload("res://scripts/training.gd")
+const BACKGROUND := preload("res://ui/bg.jpg")
 const MatchScene := preload("res://scripts/match.gd")
 
 var _menu: CanvasLayer
@@ -70,11 +71,17 @@ func _new_screen() -> Control:
 	_on_lobby = false
 	_rooms_box = null
 	Net.stop_looking()
-	var bg := ColorRect.new()
-	bg.color = Ui.BG
+	# the battlefield picture, covering the screen, a bit darker so the cards read well
+	var bg := TextureRect.new()
+	bg.texture = BACKGROUND
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(Ui.fill(bg))
-	Ui.grid(root)
+	var shade := ColorRect.new()
+	shade.color = Color(Ui.BG, 0.38)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(Ui.fill(shade))
 	return root
 
 
@@ -96,13 +103,28 @@ func show_home() -> void:
 		var on := Online.is_online()
 		Ui.place(Ui.box(root, Ui.GREEN if on else Ui.MUTED, Ui.ROUND), 1, 0, -70, 40, 8, 8)
 		Ui.place(Ui.label(root, "متصل" if on else Online.status_text(), 12, Ui.GREEN if on else Ui.MUTED), 1, 0, -84, 32, 240, 22)
-	Ui.place(Ui.button(root, "الإعدادات", Ui.PANEL, Ui.TEXT, 14, show_settings, 8), 0, 0, 20, 12, 104, 42)
+	var set_b := Ui.button(root, "الإعدادات", Ui.PANEL, Ui.TEXT, 14, show_settings, 8)
+	Ui.paint(set_b, Ui.PANEL, 8, 1, Ui.LINE)
+	for st in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
+		(set_b.get_theme_stylebox(st) as StyleBoxFlat).content_margin_left = 30
+	Ui.place(set_b, 0, 0, 20, 12, 124, 42)
+	var gear := Control.new()
+	gear.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	gear.draw.connect(func():
+		var c := gear.size / 2.0
+		for i in 8:
+			var a := i * TAU / 8.0
+			gear.draw_line(c + Vector2.from_angle(a) * 5.0, c + Vector2.from_angle(a) * 9.0, Ui.TEXT, 3.5)
+		gear.draw_circle(c, 6.5, Ui.TEXT)
+		gear.draw_circle(c, 2.8, Ui.PANEL))
+	set_b.add_child(gear)
+	Ui.place(gear, 0, 0.5, 12, 0, 20, 20)
 	var prof := Ui.button(root, "الملف الشخصي والأصدقاء", Ui.PANEL, Ui.TEXT, 14, show_profile, 8)
 	Ui.paint(prof, Ui.PANEL, 8, 1, Ui.LINE)
-	Ui.place(prof, 0, 0, 134, 12, 168, 42)
+	Ui.place(prof, 0, 0, 154, 12, 168, 42)
 	if Online.available() and Online.requests.size() > 0:
 		var badge := Ui.box(root, Ui.RED, 6)
-		Ui.place(badge, 0, 0, 236, 2, 118, 20)
+		Ui.place(badge, 0, 0, 256, 2, 118, 20)
 		Ui.fill(Ui.label(badge, "طلب صداقة جديد!", 11, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 
 	# right column: the logo
@@ -118,9 +140,22 @@ func show_home() -> void:
 	word.word_size = 44
 	brand.add_child(word)
 	Ui.place(word, 0.5, 0, 0, 108, 300, 56)
-	Ui.place(Ui.title(brand, "الواقع هو الساحة", 20, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 166, 300, 30)
+	var glow := Control.new()
+	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	glow.draw.connect(func():
+		var w := glow.size.x
+		var y := glow.size.y / 2.0
+		for i in 24:   # a thin amber line that fades at both ends
+			var a := 1.0 - absf(i - 11.5) / 12.0
+			glow.draw_line(Vector2(w * i / 24.0, y), Vector2(w * (i + 1) / 24.0, y), Color(Ui.ACCENT, a), 2.0)
+			glow.draw_line(Vector2(w * i / 24.0, y), Vector2(w * (i + 1) / 24.0, y), Color(Ui.ACCENT, a * 0.18), 8.0)
+		glow.draw_colored_polygon(PackedVector2Array([Vector2(w / 2 - 6, y), Vector2(w / 2, y - 4),
+				Vector2(w / 2 + 6, y), Vector2(w / 2, y + 4)]), Ui.ACCENT))
+	brand.add_child(glow)
+	Ui.place(glow, 0.5, 0, 0, 160, 260, 10)
+	Ui.place(Ui.title(brand, "الواقع هو الساحة", 20, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 170, 300, 30)
 	var ver := "الإصدار %d" % BuildInfo.BUILD if BuildInfo.BUILD > 0 else "إصدار تجريبي"
-	Ui.place(Ui.label(brand, ver, 12, Ui.MUTED, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 202, 300, 18)
+	Ui.place(Ui.label(brand, ver, 12, Ui.TEXT, HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 206, 300, 18)
 
 	# left: the room card (whole card is a button)
 	var br := Ui.button(root, "", Ui.PANEL, Ui.TEXT, 14, show_room_menu.bind(""), 12)

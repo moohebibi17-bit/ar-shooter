@@ -6,7 +6,7 @@ name: iOS build
 on:
   push:
     branches: [main]
-    paths: ["scripts/**", "project.godot", "export_presets.cfg", "fonts/**", "icon.svg", ".github/workflows/ios.yml"]
+    paths: ["scripts/**", "project.godot", "export_presets.cfg", "fonts/**", "ui/**", "icon.svg", ".github/workflows/ios.yml"]
   workflow_dispatch:
 
 permissions:
