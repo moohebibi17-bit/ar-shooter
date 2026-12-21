@@ -454,6 +454,12 @@ func show_lobby() -> void:
 			b.custom_minimum_size = Vector2(0, 41)
 			var bar := Ui.box(b, tc, 0)
 			Ui.place(bar, 1, 0, 0, 0, 4, 41)
+			# small, on the left: the vest marker, and "no ARCore" (that phone plays by marker and GPS)
+			var no_ar: bool = not p.get("ar", true)
+			if int(p.get("tag", -1)) >= 0:
+				Ui.place(Ui.label(b, "شارة %d" % int(p.tag), 10, Ui.MUTED, HORIZONTAL_ALIGNMENT_LEFT), 0, 0.5, 8, -7 if no_ar else 0, 110, 14)
+			if no_ar:
+				Ui.place(Ui.label(b, "بدون ARCore", 10, Ui.ACCENT, HORIZONTAL_ALIGNMENT_LEFT), 0, 0.5, 8, 7, 110, 14)
 			for st in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
 				(b.get_theme_stylebox(st) as StyleBoxFlat).content_margin_right = 14
 			n += 1
@@ -632,6 +638,7 @@ func show_settings() -> void:
 
 	_top(root, "الإعدادات", "رجوع", show_home)
 	Ui.place(Ui.button(root, "التحكم (مواضع الأزرار)", Ui.ACCENT, Ui.ON_ACCENT, 14, show_controls), 0, 0, 28, 18, 210, 44)
+	Ui.place(Ui.button(root, "الكشف والشارة", Ui.PANEL_2, Ui.TEXT, 14, show_vision), 0, 0, 248, 18, 160, 44)
 
 	# right panel: performance
 	var perf := Ui.box(root, Ui.PANEL, 14)
@@ -687,6 +694,55 @@ func show_settings() -> void:
 	_note(ctl, "لوحة صغيرة في مباريات الغرف لكشف الأخطاء", 262)
 	_switch(ctl, 240, func(): return Settings.debug,
 			func(v): Settings.debug = v; Settings.save())
+
+
+## The person finder, the cross, and your vest marker (to print).
+func show_vision() -> void:
+	var root := _new_screen()
+	_top(root, "الكشف والشارة", "رجوع", show_settings)
+
+	var p := Ui.box(root, Ui.PANEL, 14)
+	Ui.place(p, 0, 1, 28, -20, 384, 290)
+	_heading(p, "التصويب في الغرف")
+	_row(p, "كشف الأشخاص", 44)
+	_note(p, "ذكاء اصطناعي: لا تُحسب الإصابة إلا على شخص حقيقي", 70)
+	_switch(p, 48, func(): return Settings.ai_detect, func(v): Settings.ai_detect = v; Settings.save())
+	_row(p, "المربعات الخضراء دائمًا", 104)
+	_note(p, "للهواتف القوية: تزيد الحرارة والبطارية", 130)
+	_switch(p, 108, func(): return Settings.ai_boxes, func(v): Settings.ai_boxes = v; Settings.save())
+	_row(p, "هزة الشاشة عند الإطلاق", 164)
+	_switch(p, 168, func(): return Settings.shake, func(v): Settings.shake = v; Settings.save())
+	_note(p, "العلامة: بيضاء لا أحد · حمراء لاعب · رمادية شخص غريب", 214)
+	_note(p, "تعمل العلامة عند الضغط على «تصويب»", 238)
+
+	var m := Ui.box(root, Ui.PANEL, 14)
+	Ui.place(m, 1, 1, -28, -20, 384, 290)
+	_heading(m, "شارتك")
+	var pic := TextureRect.new()
+	pic.texture = ImageTexture.create_from_image(Tags.image(Settings.tag_id, 16))
+	pic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	m.add_child(pic)
+	Ui.place(pic, 0, 0, 16, 44, 160, 160)
+	Ui.place(Ui.title(m, "رقم %d" % Settings.tag_id, 22, Ui.ACCENT), 1, 0, -16, 44, 180, 32)
+	var how := Ui.label(m, "اطبعها والصقها على صدرك وظهرك. كلما كبرت قُرئت من مسافة أبعد", 12, Ui.MUTED)
+	how.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	Ui.place(how, 1, 0, -16, 80, 180, 60)
+	var msg := Ui.label(m, "", 12, Ui.GREEN, HORIZONTAL_ALIGNMENT_CENTER)
+	Ui.place(msg, 0.5, 1, 0, -14, 352, 20)
+	var save := func():
+		var png := Tags.page(Settings.tag_id).save_png_to_buffer()
+		var err := "no plugin"
+		if Engine.has_singleton(AR_PLUGIN):
+			err = Engine.get_singleton(AR_PLUGIN).savePicture(png, "AR-Shooter-tag-%d.png" % Settings.tag_id)
+		msg.text = "حُفظت في الصور (Pictures/AR Shooter)" if err == "" else "تعذّر الحفظ: التقط صورة للشاشة واطبعها"
+		msg.add_theme_color_override("font_color", Ui.GREEN if err == "" else Ui.RED)
+	var another := func():
+		Settings.tag_id = randi_range(0, Tags.COUNT - 1)
+		Settings.save()
+		show_vision()
+	Ui.place(Ui.button(m, "حفظ للطباعة", Ui.ACCENT, Ui.ON_ACCENT, 14, save, 8), 1, 0, -16, 148, 180, 40)
+	Ui.place(Ui.button(m, "رقم آخر", Ui.PANEL_2, Ui.TEXT, 13, another, 8), 1, 0, -16, 198, 180, 36)
 
 
 func _heading(panel: Control, text: String) -> void:

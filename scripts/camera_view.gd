@@ -80,6 +80,8 @@ var _oes_mat: ShaderMaterial
 var _oes_on := false
 var _oes_wait := 0.0
 var _corners := PackedFloat32Array()
+var _img_size := Vector2(640, 480)
+var zoom := 1.0
 
 
 func _ready() -> void:
@@ -110,6 +112,7 @@ func use_plain_camera() -> void:
 
 
 func set_zoom(z: float) -> void:
+	zoom = z
 	_mat.set_shader_parameter("zoom", z)
 	if _oes_mat != null:
 		_oes_mat.set_shader_parameter("zoom", z)
@@ -171,6 +174,7 @@ func _start() -> void:
 	_mat.set_shader_parameter("uv_tex", uv_tex)
 	_mat.set_shader_parameter("rgb_mode", feed.get_datatype() == CameraFeed.FEED_RGB)
 	_mat.set_shader_parameter("img_size", size)
+	_img_size = size
 	_rect.material = _mat
 	apply_rotation()
 	status_changed.emit("")
@@ -270,6 +274,40 @@ func _update_ar_picture() -> void:
 	else:
 		_ar_y.update(yi)
 		_ar_uv.update(uvi)
+
+
+## Quarter turns that make the camera picture upright on the screen.
+func turns() -> int:
+	return posmod(_auto_rot + Settings.camera_rotation, 4)
+
+
+## Godot's own camera (no ARCore): the picture now, to look for people and markers.
+## [brightness bytes, color bytes (half size, two a pixel), width, height], or [] if none.
+func picture() -> Array:
+	if _y_tex == null:
+		return []
+	var y: Image = _y_tex.get_image()
+	if y == null or y.is_empty():
+		return []
+	var uv := PackedByteArray()
+	if y.get_format() != Image.FORMAT_R8 and y.get_format() != Image.FORMAT_L8:
+		y = y.duplicate()
+		y.convert(Image.FORMAT_L8)   # a color picture: the brightness is enough for markers
+	elif _uv_tex != null:
+		var c: Image = _uv_tex.get_image()
+		if c != null and not c.is_empty() and c.get_format() == Image.FORMAT_RG8:
+			uv = c.get_data()
+	return [y.get_data(), uv, y.get_width(), y.get_height()]
+
+
+## A place on the upright picture (0..1) -> on the screen (0..1), before the aim zoom.
+## The picture fills the screen and the rest is cut, as the shader does.
+func upright_to_view(p: Vector2) -> Vector2:
+	var screen := get_viewport().get_visible_rect().size
+	var disp := Vector2(_img_size.y, _img_size.x) if turns() % 2 == 1 else _img_size
+	var s := maxf(screen.x / disp.x, screen.y / disp.y)
+	var scaled := disp * s
+	return (p * scaled + (screen - scaled) * 0.5) / screen
 
 
 ## Reads the middle of the picture (brightness, then the two color values).

@@ -48,6 +48,10 @@ var account := ""            # "" = not chosen yet, "google" = signed in, "none"
 var google_client := ""      # the Web client ID (from latest.json): accounts are on when it is set
 var player_key := ""         # stays the same on this phone: lets a room know you when you come back
 var aim_hold := true         # true: hold the aim button to aim; false: tap to turn it on and off
+var ai_detect := true        # rooms: the person finder checks there is a real person under the cross
+var ai_boxes := false        # rooms: green boxes around people all the time (strong phones)
+var shake := true            # the screen shakes a little with each shot
+var tag_id := -1             # the number of your vest marker (0..586)
 
 
 func _ready() -> void:
@@ -75,8 +79,15 @@ func _ready() -> void:
 		player_key = cfg.get_value("s", "pkey", player_key)
 		account = cfg.get_value("s", "account", account)
 		google_client = cfg.get_value("s", "gclient", google_client)
+		ai_detect = cfg.get_value("s", "ai", ai_detect)
+		ai_boxes = cfg.get_value("s", "ai_boxes", ai_boxes)
+		shake = cfg.get_value("s", "shake", shake)
+		tag_id = cfg.get_value("s", "tag", tag_id)
 	if player_name == "":
 		player_name = "لاعب %d" % randi_range(100, 999)
+	if tag_id < 0:
+		tag_id = randi_range(0, 586)
+		save()
 	if player_key == "":
 		player_key = Crypto.new().generate_random_bytes(16).hex_encode()
 		save()
@@ -107,6 +118,10 @@ func save() -> void:
 	cfg.set_value("s", "pkey", player_key)
 	cfg.set_value("s", "account", account)
 	cfg.set_value("s", "gclient", google_client)
+	cfg.set_value("s", "ai", ai_detect)
+	cfg.set_value("s", "ai_boxes", ai_boxes)
+	cfg.set_value("s", "shake", shake)
+	cfg.set_value("s", "tag", tag_id)
 	cfg.save(PATH)
 
 

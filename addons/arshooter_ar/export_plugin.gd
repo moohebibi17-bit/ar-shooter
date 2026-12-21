@@ -32,4 +32,5 @@ class Exporter extends EditorExportPlugin:
 				"com.google.android.gms:play-services-code-scanner:16.1.0",
 				"androidx.credentials:credentials:1.3.0",
 				"androidx.credentials:credentials-play-services-auth:1.3.0",
-				"com.google.android.libraries.identity.googleid:googleid:1.1.1"])
+				"com.google.android.libraries.identity.googleid:googleid:1.1.1",
+				"com.google.ai.edge.litert:litert:1.4.2"])

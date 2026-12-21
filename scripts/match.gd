@@ -1,8 +1,11 @@
 # A room match: the camera shows the real room, your friends are real people.
-# ARCore says where each phone is; the phones share it, and the game builds a
-# stick man around each phone: that is what your shots hit.
+# Who a shot hits, in this order:
+#  1. the vest marker of a player seen near the cross (any phone, ARCore or not);
+#  2. ARCore: the stick man the game builds around each phone (the phones share where they are);
+#  3. outdoors: GPS and the compass, when only one player is that way.
+# With the person finder on (settings), a shot counts only if a real person is under the cross.
 # Before the start, everyone stands together, so all phones agree where things are;
-# the compass agrees which way is north.
+# the compass agrees which way is north. Hits on your own team count too.
 extends "res://scripts/training.gd"
 
 signal leave_room
@@ -24,6 +27,16 @@ var _align_sin := 0.0
 var _align_cos := 0.0
 var _align_start := Vector3.ZERO
 var _aligned := false
+
+var vision: Node                 # people and vest markers under the cross
+var _boxes: Control              # green boxes around people (settings)
+var _vision_next := 0.0
+var _pending_shots: Array = []   # shots waiting for the camera picture
+var _gps_next := 0.0
+var _gps_tries := 0
+var _gps_on := false
+var my_gps: Array = []           # [lat, lon, accuracy m, time s]
+const HEAD_PART := 0.18          # the top of a person's box that counts as the head
 
 
 
@@ -50,8 +63,23 @@ func _ready() -> void:
 	Net.player_away.connect(_on_away)
 	Net.connection_lost.connect(_on_lost)
 	Net.connection_back.connect(_on_back)
+	vision = preload("res://scripts/vision.gd").new()
+	vision.camera_view = camera_view
+	add_child(vision)
+	vision.seen.connect(_on_seen)
+	_boxes = Control.new()
+	_boxes.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_root.add_child(Ui.fill(_boxes))
+	hud_root.move_child(_boxes, 1)
+	_boxes.draw.connect(_draw_boxes)
 	if Settings.debug:
 		_dbg_build()
+
+
+func _exit_tree() -> void:
+	super._exit_tree()
+	if _gps_on and Engine.has_singleton(vision.PLUGIN):
+		Engine.get_singleton(vision.PLUGIN).stopGps()
 
 
 func restart() -> void:
@@ -207,66 +235,259 @@ func _try_fire() -> void:
 
 
 func _shoot_players() -> void:
-	var from := cam.global_position
-	var dir := -cam.global_basis.z.normalized()
-	var to := from + dir * 60.0
-	var best_id := -1
-	var best_d := INF
-	var best_head := false
-	for id in others:
-		var o: Dictionary = others[id]
-		if not o.node.visible or o.team == my_team:
-			continue
-		var b := _body(o)
-		var on_head := Geometry3D.segment_intersects_sphere(from, to, b.head, HEAD_RADIUS)
-		if on_head.size() > 0 and from.distance_to(on_head[0]) < best_d:
-			best_id = id
-			best_d = from.distance_to(on_head[0])
-			best_head = true
-		var cp := Geometry3D.get_closest_points_between_segments(from, to, Vector3(b.hips.x, 0.25, b.hips.z), b.neck)
-		if cp[0].distance_to(cp[1]) < BODY_RADIUS and from.distance_to(cp[0]) < best_d - 0.2:
-			best_id = id
-			best_d = from.distance_to(cp[0])
-			best_head = false
-	if best_id < 0:
-		if _dbg != null:
-			_dbg_miss(from, to)
+	var shot := {"from": cam.global_position, "dir": last_shot_dir, "aim": vision.from_screen(aim_point()),
+			"base": 30 if weapon().name == "مسدس" else 20}
+	if not vision.available():
+		_resolve_shot(shot, {})
 		return
-	if _obstacle_distance(from, dir, best_d) < best_d:
-		_say("أوقف الحاجز الرصاصة")
-		_dbg_add("طلقة على %s: أوقفها حاجز اللعبة" % _dbg_name(best_id))
+	# a picture from a moment ago is good enough (the rifle fires 10 a second)
+	if vision.age() < 0.2 and (vision.last.get("with_people", false) or not Settings.ai_detect):
+		_resolve_shot(shot, vision.last)
 		return
-	if tracker != null:
-		var wall: float = tracker.center_depth()
-		if wall > 0.0 and wall < best_d - 0.6:
-			_say("يوجد جدار بينكما")
-			_dbg_add("طلقة على %s: جدار حقيقي (العمق %.1f م < %.1f م)" % [_dbg_name(best_id), wall, best_d])
-			return   # a real wall is in front: the depth camera sees it closer than the player
+	_pending_shots.append(shot)
+	if not vision.busy() and not vision.request(Settings.ai_detect):
+		_flush_shots({})   # no picture now: count it the old way
+
+
+## The camera picture came back: settle the shots that waited for it, color the cross.
+func _on_seen(r: Dictionary) -> void:
+	_flush_shots(r)
+	_update_cross(r)
+	if r.get("failed", false):
+		_dbg_add("الكشف فشل: " + vision.error())
+	_boxes.queue_redraw()
+
+
+func _flush_shots(r: Dictionary) -> void:
+	var shots := _pending_shots
+	_pending_shots = []
+	for shot in shots:
+		_resolve_shot(shot, r)
+
+
+func _resolve_shot(shot: Dictionary, r: Dictionary) -> void:
+	var who := _identify(shot.aim, r, shot.from, shot.dir)
+	if who.id < 0:
+		if who.why != "":
+			_dbg_add("طلقة: " + who.why)
+		elif _dbg != null:
+			_dbg_miss(shot.from, shot.from + shot.dir * 60.0)
+		return
+	if who.how == Net.HIT_GUN:
+		# only with ARCore places do we know where the walls are
+		if _obstacle_distance(shot.from, shot.dir, who.dist) < who.dist:
+			_say("أوقف الحاجز الرصاصة")
+			_dbg_add("طلقة على %s: أوقفها حاجز اللعبة" % _dbg_name(who.id))
+			return
+		if tracker != null and not who.box:
+			var wall: float = tracker.center_depth()
+			if wall > 0.0 and wall < who.dist - 1.2:
+				_say("يوجد جدار بينكما")
+				_dbg_add("طلقة على %s: جدار حقيقي (العمق %.1f م < %.1f م)" % [_dbg_name(who.id), wall, who.dist])
+				return   # a real wall is in front: the depth camera sees it closer than the player
 	hits += 1
-	if best_head:
+	if who.head:
 		heads += 1
 	hit_mark_until = now + 0.12
-	Sfx.play(Sfx.head if best_head else Sfx.hit)
-	var dmg := 30 if weapon().name == "مسدس" else 20
-	if best_head:
+	Sfx.play(Sfx.head if who.head else Sfx.hit)
+	var dmg: int = shot.base
+	if who.head:
 		dmg = int(dmg * 1.5)
-	# you hit your friend: a light buzz, a bit more for the head, longer if it ends him
-	var their_hp: int = Net.state.get(best_id, {"hp": 100}).hp
+	# you hit someone: a light buzz, a bit more for the head, longer if it ends them
+	var their_hp: int = Net.state.get(who.id, {"hp": 100}).hp
 	if dmg >= their_hp:
 		kills += 1
 		Settings.vibrate(120, 0.6)
-	elif best_head:
+	elif who.head:
 		Settings.vibrate(45, 0.45)
 	else:
 		Settings.vibrate(25, 0.3)
-	Net.claim_hit(best_id, dmg, best_head, Net.HIT_GUN)
-	_dbg_add("إصابة %s%s على بعد %.1f م (%d)" % [_dbg_name(best_id), " في الرأس" if best_head else "", best_d, dmg])
+	Net.claim_hit(who.id, dmg, who.head, who.how)
+	var how: String = {Net.HIT_GUN: "ARCore", Net.HIT_TAG: "الشارة", Net.HIT_GPS: "GPS"}.get(who.how, "")
+	_dbg_add("إصابة %s%s بـ%s (%d)" % [_dbg_name(who.id), " في الرأس" if who.head else "", how, dmg])
+
+
+## Who is under the cross (aim: screen 0..1 before zoom). {id, how, head, dist, box, stranger, why}
+func _identify(aim: Vector2, r: Dictionary, from: Vector3, dir: Vector3) -> Dictionary:
+	var out := {"id": -1, "how": -1, "head": false, "dist": 0.0, "box": false, "stranger": false, "why": ""}
+	var ai: bool = Settings.ai_detect and r.get("with_people", false) and not r.get("failed", false)
+	# the person under the cross: the smallest box that holds it
+	var box := Rect2()
+	for b in r.get("people", []):
+		if (b as Rect2).grow(0.01).has_point(aim) and (not out.box or b.get_area() < box.get_area()):
+			box = b
+			out.box = true
+	var head_line := box.position.y + box.size.y * HEAD_PART
+	# 1. a vest marker near the cross
+	var best_d := INF
+	for t in r.get("tags", []):
+		var pid := Net.player_with_tag(t.id)
+		if pid < 0 or not _alive(pid):
+			continue
+		var d: float = t.pos.distance_to(aim)
+		var near: bool = d <= maxf(0.06, t.size * 2.5) or (out.box and box.has_point(t.pos))
+		if near and d < best_d:
+			best_d = d
+			out.id = pid
+			out.how = Net.HIT_TAG
+			out.head = out.box and aim.y < head_line
+	if out.id >= 0:
+		return out
+	if ai and not out.box:
+		out.why = "لا يوجد شخص تحت التصويب"
+		return out
+	# 2. the stick man (ARCore places)
+	var st := _stick_hit(from, dir)
+	if st.id >= 0:
+		out.id = st.id
+		out.how = Net.HIT_GUN
+		out.head = st.head
+		out.dist = st.d
+		return out
+	# 3. GPS: the only player that way
+	if ai and out.box:
+		var g := _gps_pick(box)
+		if g >= 0:
+			out.id = g
+			out.how = Net.HIT_GPS
+			out.head = aim.y < head_line
+			return out
+		out.stranger = true
+		out.why = "شخص غير معروف (لا شارة، ولا موقع يطابقه)"
+	return out
+
+
+func _alive(id: int) -> bool:
+	var st: Dictionary = Net.state.get(id, {"alive": false})
+	return st.alive and not st.get("away", false)
+
+
+## The stick men (ARCore): which one the bullet goes through first. {id, head, d}
+func _stick_hit(from: Vector3, dir: Vector3) -> Dictionary:
+	var to := from + dir * 60.0
+	var best := {"id": -1, "head": false, "d": INF}
+	for id in others:
+		var o: Dictionary = others[id]
+		if not o.node.visible:
+			continue
+		var b := _body(o)
+		var on_head := Geometry3D.segment_intersects_sphere(from, to, b.head, HEAD_RADIUS)
+		if on_head.size() > 0 and from.distance_to(on_head[0]) < best.d:
+			best = {"id": id, "head": true, "d": from.distance_to(on_head[0])}
+		var cp := Geometry3D.get_closest_points_between_segments(from, to, Vector3(b.hips.x, 0.25, b.hips.z), b.neck)
+		if cp[0].distance_to(cp[1]) < BODY_RADIUS and from.distance_to(cp[0]) < best.d - 0.2:
+			best = {"id": id, "head": false, "d": from.distance_to(cp[0])}
+	return best
+
+
+## GPS: the one player that is that way, at about the distance the box says. -1 if none or many.
+func _gps_pick(box: Rect2) -> int:
+	if my_gps.is_empty() or _clock() - float(my_gps[3]) > 6.0:
+		return -1
+	var heading := _heading()
+	if is_nan(heading):
+		return -1
+	# how far the person is, from how tall the box is (if the whole body shows)
+	var vfov := deg_to_rad(tracker.base_fov if tracker != null and tracker.running else 50.0)
+	var est := -1.0
+	if box.position.y > 0.02 and box.end.y < 0.98 and box.size.y > 0.01:
+		est = 1.7 / (box.size.y * 2.0 * tan(vfov / 2.0))
+	var found := -1
+	var n := 0
+	for id in Net.gps:
+		if id == Net.my_id() or not Net.players.has(id) or not _alive(id):
+			continue
+		var g: Array = Net.gps[id]
+		if _clock() - float(g[3]) > 6.0:
+			continue
+		var off := Net.gps_offset(my_gps, g)
+		var dist := off.length()
+		var err := maxf(3.0, float(my_gps[2])) + maxf(3.0, float(g[2]))
+		var diff := absf(wrapf(atan2(off.x, off.y) - heading, -PI, PI))
+		var ok := dist <= err or diff <= atan2(err, dist) + deg_to_rad(8.0)
+		if ok and est > 0.0:
+			ok = absf(dist - est) <= err + 0.4 * est + 2.0
+		if ok:
+			n += 1
+			found = id
+	return found if n == 1 else -1
+
+
+## Which way the cross points, from north, clockwise (radians); NAN if the phone cannot tell.
+func _heading() -> float:
+	if _aligned and tracker != null and tracker.running:
+		var r := cam.global_basis.x
+		return -atan2(-r.z, r.x)
+	var y := compass_yaw()
+	return NAN if is_nan(y) else -y
+
+
+## The compass: which way the phone's right side points, from east toward north (radians).
+static func compass_yaw() -> float:
+	var grav := Input.get_gravity()
+	var mag := Input.get_magnetometer()
+	if grav.length() < 5.0 or mag.length() < 1.0:
+		return NAN
+	var up := -grav.normalized()
+	var east := (-mag).cross(up).normalized()
+	var south := -up.cross(east).normalized()
+	return atan2(-south.x, east.x)
+
+
+## While aiming: what is under the cross colors it (red: a player, grey: a stranger).
+func _update_cross(r: Dictionary) -> void:
+	if not alive or not running:
+		cross_state = 0
+		return
+	var b := cam.global_basis
+	var dir := (-b.z).rotated(b.x.normalized(), deg_to_rad(recoil))
+	var who := _identify(vision.from_screen(aim_point()), r, cam.global_position, dir)
+	cross_state = 1 if who.id >= 0 else (2 if who.stranger or (who.box and who.id < 0 and Settings.ai_detect) else 0)
+
+
+## Green boxes around the people seen (settings: always on).
+func _draw_boxes() -> void:
+	if not Settings.ai_boxes or vision.age() > 0.6:
+		return
+	var vs := get_viewport().get_visible_rect().size
+	for b in vision.last.get("people", []):
+		var a: Vector2 = vision.to_screen(b.position) * vs
+		var c: Vector2 = vision.to_screen(b.end) * vs
+		_boxes.draw_rect(Rect2(a, c - a), Ui.GREEN, false, 2.0)
+
+
+## Once a second: this phone's GPS to everyone (outdoors it is how phones without ARCore are found).
+func _gps_tick() -> void:
+	if now < _gps_next or not Engine.has_singleton(vision.PLUGIN):
+		return
+	_gps_next = now + 1.0
+	var p := Engine.get_singleton(vision.PLUGIN)
+	if not _gps_on:
+		if _gps_tries >= 3 or now < _gps_tries * 6.0:
+			return
+		_gps_tries += 1
+		if OS.request_permission("android.permission.ACCESS_FINE_LOCATION"):
+			p.startGps()
+			_gps_on = true
+		return
+	var f: String = p.getGps()
+	if f == "":
+		return
+	var v := f.split(",")
+	if v.size() < 4 or float(v[3]) > 10.0:
+		return
+	my_gps = [float(v[0]), float(v[1]), float(v[2]), _clock()]
+	Net.send_gps(my_gps[0], my_gps[1], my_gps[2])
+
+
+func _clock() -> float:
+	return Time.get_ticks_msec() / 1000.0
 
 
 func _on_blast(p: Vector3) -> void:
 	for id in others:
 		var o: Dictionary = others[id]
-		if not o.node.visible or o.team == my_team:
+		if not o.node.visible:
 			continue
 		var center := Vector3(o.pos.x, o.pos.y * 0.5, o.pos.z)
 		var d := center.distance_to(p)
@@ -285,6 +506,7 @@ func _on_hit(_from: int, damage: int) -> void:
 	if hp <= 0.0:
 		alive = false
 		fire_held = 0
+		sight = ""
 		Net.send_state(0, false)
 	else:
 		_send_hp()
@@ -351,8 +573,25 @@ func _process(delta: float) -> void:
 		var r := cam.global_basis.x
 		Net.send_pose(cam.global_position, atan2(-r.z, r.x))
 	_draw_others()
+	_gps_tick()
+	_vision_tick()
 	if _dbg != null and now >= _dbg_next:
 		_dbg_tick()
+
+
+## While aiming (or with the boxes on): look at a picture now and then.
+func _vision_tick() -> void:
+	vision.tracker = tracker if tracker != null and tracker.running else null
+	if not _pending_shots.is_empty() and not vision.busy():
+		_flush_shots({})   # the picture never came
+	if vision.age() > 0.6 and cross_state != 0:
+		cross_state = 0
+		_boxes.queue_redraw()
+	if not vision.available() or not alive or not running:
+		return
+	if (aiming or Settings.ai_boxes) and not vision.busy() and now >= _vision_next:
+		if vision.request(Settings.ai_detect):
+			_vision_next = now + 0.15
 
 
 ## During the countdown: work out how ARCore's world sits against north and the start spot.
@@ -389,7 +628,7 @@ func _refresh_hud() -> void:
 	if not running and not over:
 		status_label.text = "قفوا جميعًا في المكان نفسه حتى تبدأ المباراة"
 		if tracker == null:
-			status_label.text = "هاتفك لا يدعم ARCore: لا يمكنه رؤية أصدقائك"
+			status_label.text = "بدون ARCore: تُحسب الإصابات بالشارة أو بالـGPS"
 	elif not alive:
 		status_label.text = "تم إقصاؤك! انتظر حتى تنتهي الجولة"
 	elif now < _msg_until:
@@ -449,7 +688,7 @@ func _on_match_end(winner: int) -> void:
 # Everything also goes to a log that the pause menu copies, to paste to whoever fixes it.
 
 const REASONS := {
-	"no match": "الجولة لم تبدأ", "who": "لاعب غير معروف", "same team": "نفس الفريق",
+	"no match": "الجولة لم تبدأ", "who": "لاعب غير معروف",
 	"dead": "أحدكما خارج اللعب", "away": "اللاعب منقطع", "no place": "لا يُعرف مكان أحدكما",
 	"too far": "بعيد جدًا", "damage": "ضرر غير صحيح", "not facing": "لست مواجهًا له (عند المضيف)",
 	"too fast": "سرعة إطلاق زائدة", "blast place": "مكان الانفجار بعيد",
@@ -467,7 +706,7 @@ var _dbg_log: Array[String] = []      # everything, for the copy button (kept sh
 func _dbg_build() -> void:
 	var root: Control = hud.get_child(0)
 	var bg := Ui.box(root, Color(0, 0, 0, 0.55), 6, 1, Color(Ui.LASER, 0.5))
-	Ui.place(bg, 0, 0, 12, 44, 330, 196)
+	Ui.place(bg, 0, 0, 12, 44, 330, 226)
 	_dbg = Ui.label(bg, "", 10, Color.WHITE)
 	_dbg.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 	_dbg.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -514,7 +753,7 @@ func _dbg_miss(from: Vector3, to: Vector3) -> void:
 	var who := -1
 	for id in others:
 		var o: Dictionary = others[id]
-		if not o.node.visible or o.team == my_team:
+		if not o.node.visible:
 			continue
 		var b := _body(o)
 		var cp := Geometry3D.get_closest_points_between_segments(from, to, Vector3(b.hips.x, 0.25, b.hips.z), b.head)
@@ -538,6 +777,16 @@ func _dbg_lines() -> Array[String]:
 	l.append("أنا: (%.2f, %.2f) ارتفاع %.2f · الاتجاه %d°" % [p.x, p.z, p.y, yaw])
 	l.append("الشبكة: %s · %s · ping %s" % ["بيانات" if Net.online else "واي فاي",
 			"مضيف" if Net.is_host() else "ضيف", ("%d ms" % _dbg_ping) if _dbg_ping >= 0 else "…"])
+	var seen := "لا يعمل" if not vision.available() else "لا صورة بعد"
+	if not vision.last.is_empty():
+		var tags := []
+		for t in vision.last.tags:
+			tags.append(str(t.id))
+		seen = "%d أشخاص · شارات [%s] · %d ms · قبل %.1f ث" % [vision.last.people.size(), ",".join(tags),
+				int(vision.last.ms), vision.age()]
+	l.append("الكشف: %s · شارتي %d" % [seen, Settings.tag_id])
+	l.append("GPS: %s" % ("لا يوجد" if my_gps.is_empty() else "±%d م · قبل %d ث · %d لاعبين" % [int(my_gps[2]),
+			int(_clock() - float(my_gps[3])), Net.gps.size()]))
 	var ms := Time.get_ticks_msec()
 	for id in others:
 		var o: Dictionary = others[id]

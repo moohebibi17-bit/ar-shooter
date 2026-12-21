@@ -1,7 +1,16 @@
 package com.arshooter.ar;
 
 import android.app.Activity;
+import android.content.ContentValues;
 import android.content.Context;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Looper;
+import android.provider.MediaStore;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.media.Image;
@@ -45,6 +54,7 @@ import com.google.mlkit.vision.barcode.common.Barcode;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
 
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.EnumSet;
@@ -91,8 +101,26 @@ public class ArShooterAR extends GodotPlugin {
 	private float centerDepth = -1f;
 	private boolean depthOn;
 
+	// what the camera sees under the cross (people, vest markers): asked for, then read later
+	private Vision vision;
+	private boolean visionWanted, visionPeople, visionTags;
+	private int visionId;
+
+	// GPS, for rooms outdoors
+	private LocationManager locations;
+	private LocationListener listener;
+	private volatile double lat, lon;
+	private volatile float accuracy;
+	private volatile long fixAt;           // when the last good fix came (ms), 0 = none yet
+	private volatile boolean fixFromGps;
+
 	public ArShooterAR(Godot godot) {
 		super(godot);
+	}
+
+	private Vision vision() {
+		if (vision == null) vision = new Vision(getActivity().getApplicationContext());
+		return vision;
 	}
 
 	@NonNull
@@ -251,11 +279,19 @@ public class ArShooterAR extends GodotPlugin {
 				}
 				Session ns = new Session(a);
 				// a camera at 60 pictures a second, if this phone has one: smoother when you turn
+				// and the sharpest picture it offers to read (up to 1920 wide): vest markers are read on it
 				try {
 					CameraConfigFilter filter = new CameraConfigFilter(ns)
 							.setTargetFps(EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_60));
-					List<CameraConfig> fast = ns.getSupportedCameraConfigs(filter);
-					if (!fast.isEmpty()) ns.setCameraConfig(fast.get(0));
+					List<CameraConfig> list = ns.getSupportedCameraConfigs(filter);
+					if (list.isEmpty()) list = ns.getSupportedCameraConfigs(new CameraConfigFilter(ns));
+					CameraConfig best = null;
+					for (CameraConfig cc : list) {
+						int w = cc.getImageSize().getWidth();
+						if (w > 1920) continue;
+						if (best == null || w > best.getImageSize().getWidth()) best = cc;
+					}
+					if (best != null) ns.setCameraConfig(best);
 				} catch (Throwable ignored) {
 				}
 				Config c = new Config(ns);
@@ -379,6 +415,7 @@ public class ArShooterAR extends GodotPlugin {
 			}
 			findFloor(s);
 			readDepth(f);
+			if (visionWanted) takeVisionPicture(f);
 		} catch (Throwable t) {
 			status = "error: " + t.getClass().getSimpleName();
 		}
@@ -452,6 +489,188 @@ public class ArShooterAR extends GodotPlugin {
 			centerDepth = mm > 0 ? mm / 1000f : -1f;
 		} finally {
 			d.close();
+		}
+	}
+
+	// ---------------- people and vest markers ----------------
+
+	/**
+	 * With ARCore: look at the next camera picture for people (the model) and/or vest
+	 * markers. Answers an id (read the answer with getVision), or -1 if still busy.
+	 */
+	@UsedByGodot
+	public int requestVision(boolean people, boolean tags) {
+		if (session == null || vision().isBusy() || visionWanted) return -1;
+		visionWanted = true;
+		visionPeople = people;
+		visionTags = tags;
+		visionId = vision().newId();
+		return visionId;
+	}
+
+	private void takeVisionPicture(Frame f) {
+		Image img;
+		try {
+			img = f.acquireCameraImage();
+		} catch (Throwable notYet) {
+			return;   // try on the next frame
+		}
+		visionWanted = false;
+		try {
+			int turns = getImageInfoTurns();
+			Vision.Job j = Vision.make(new Vision.ImagePixels(img), img.getWidth(), img.getHeight(), turns, visionPeople, visionTags);
+			j.id = visionId;
+			float[] v = new float[6];
+			f.transformCoordinates2d(Coordinates2d.IMAGE_NORMALIZED, new float[] {0f, 0f, 1f, 0f, 0f, 1f},
+					Coordinates2d.VIEW_NORMALIZED, v);
+			j.toView = new float[] {v[0], v[1], v[2] - v[0], v[3] - v[1], v[4] - v[0], v[5] - v[1]};
+			vision().submit(j);
+		} catch (Throwable t) {
+			vision().error = t.getClass().getSimpleName();
+			vision().submit(new Vision.Job());
+		} finally {
+			img.close();
+		}
+	}
+
+	/**
+	 * Without ARCore: the game gives Godot's camera picture (brightness w*h, color at half
+	 * size) and how many quarter turns make it upright. Answers an id, or -1 if still busy.
+	 */
+	@UsedByGodot
+	public int visionImage(byte[] y, byte[] uv, int w, int h, int turns, boolean people, boolean tags) {
+		if (vision().isBusy() || y == null || y.length < w * h) return -1;
+		int id = vision().newId();
+		vision().submitArrays(id, y, uv == null ? new byte[0] : uv, w, h, turns, people, tags);
+		return id;
+	}
+
+	/**
+	 * The last answer: id, space (1 = screen 0..1, 0 = upright picture 0..1), number of people,
+	 * number of markers, milliseconds; then x0 y0 x1 y1 score per person; then id x y size 0 per marker.
+	 */
+	@UsedByGodot
+	public float[] getVision() {
+		return vision().getResult();
+	}
+
+	@UsedByGodot
+	public boolean visionBusy() {
+		return vision != null && (vision.isBusy() || visionWanted);
+	}
+
+	@UsedByGodot
+	public String visionError() {
+		return vision == null ? "" : vision.error;
+	}
+
+	private int getImageInfoTurns() {
+		int deg;
+		switch (displayRotation()) {
+			case Surface.ROTATION_90: deg = 90; break;
+			case Surface.ROTATION_180: deg = 180; break;
+			case Surface.ROTATION_270: deg = 270; break;
+			default: deg = 0;
+		}
+		return ((sensorOrientation - deg + 360) % 360) / 90;
+	}
+
+	// ---------------- GPS ----------------
+
+	/** Starts GPS (the permission must already be given). Fixes come about once a second. */
+	@UsedByGodot
+	public void startGps() {
+		Activity a = getActivity();
+		if (a == null) return;
+		a.runOnUiThread(() -> {
+			if (listener != null) return;
+			locations = (LocationManager) a.getSystemService(Context.LOCATION_SERVICE);
+			listener = new LocationListener() {
+				@Override
+				public void onLocationChanged(@NonNull Location l) {
+					boolean gps = LocationManager.GPS_PROVIDER.equals(l.getProvider());
+					long t = System.currentTimeMillis();
+					// a network fix (rough) only when GPS has said nothing for a while
+					if (!gps && fixFromGps && t - fixAt < 5000) return;
+					lat = l.getLatitude();
+					lon = l.getLongitude();
+					accuracy = l.hasAccuracy() ? l.getAccuracy() : 30f;
+					fixFromGps = gps;
+					fixAt = t;
+				}
+
+				@Override
+				public void onStatusChanged(String p, int status, Bundle extras) {}
+
+				@Override
+				public void onProviderEnabled(@NonNull String p) {}
+
+				@Override
+				public void onProviderDisabled(@NonNull String p) {}
+			};
+			try {
+				locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0f, listener, Looper.getMainLooper());
+			} catch (Throwable ignored) {
+			}
+			try {
+				locations.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000, 0f, listener, Looper.getMainLooper());
+			} catch (Throwable ignored) {
+			}
+		});
+	}
+
+	@UsedByGodot
+	public void stopGps() {
+		Activity a = getActivity();
+		if (a == null) return;
+		a.runOnUiThread(() -> {
+			if (locations != null && listener != null) locations.removeUpdates(listener);
+			listener = null;
+		});
+	}
+
+	/** "lat,lon,accuracy in m,age in s", or "" before the first fix. */
+	@UsedByGodot
+	public String getGps() {
+		if (fixAt == 0) return "";
+		return lat + "," + lon + "," + accuracy + "," + (System.currentTimeMillis() - fixAt) / 1000f;
+	}
+
+	/** Is GPS on in the phone's settings? */
+	@UsedByGodot
+	public boolean gpsEnabled() {
+		Activity a = getActivity();
+		if (a == null) return false;
+		LocationManager m = (LocationManager) a.getSystemService(Context.LOCATION_SERVICE);
+		try {
+			return m.isProviderEnabled(LocationManager.GPS_PROVIDER);
+		} catch (Throwable t) {
+			return false;
+		}
+	}
+
+	// ---------------- saving the marker to print ----------------
+
+	/** Saves a PNG in the phone's pictures (Pictures/AR Shooter). "" if done, else why not. */
+	@UsedByGodot
+	public String savePicture(byte[] png, String name) {
+		Activity a = getActivity();
+		if (a == null) return "no screen";
+		if (Build.VERSION.SDK_INT < 29) return "old android";
+		try {
+			ContentValues v = new ContentValues();
+			v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+			v.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+			v.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AR Shooter");
+			Uri u = a.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+			if (u == null) return "no place";
+			try (OutputStream os = a.getContentResolver().openOutputStream(u)) {
+				if (os == null) return "no place";
+				os.write(png);
+			}
+			return "";
+		} catch (Throwable t) {
+			return t.getClass().getSimpleName();
 		}
 	}
 

@@ -22,7 +22,7 @@ const MAX_TEAM := 4
 const AWAY_SECONDS := 30.0   # a player who lost the line keeps their place this long
 const QUIET_SECONDS := 6.0   # online: nothing from the server this long in a match = the line is gone
 
-var players := {}         # id -> {"name": String, "team": 0 or 1}
+var players := {}         # id -> {"name", "team" (0 or 1), "ar" (has ARCore), "tag" (vest marker number)}
 var state := {}           # id -> {"hp": int, "alive": bool}, during a match
 var obstacles := false
 var in_match := false
@@ -59,7 +59,8 @@ func _ready() -> void:
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(func():
 		if not multiplayer.is_server():
-			_hello.rpc_id(1, Settings.player_name, Settings.player_key))
+			var me := _me()
+			_hello.rpc_id(1, Settings.player_name, Settings.player_key, me.ar, me.tag))
 	Online.room_ready.connect(_on_online_room)
 	Online.join_failed.connect(func(text):
 		if online and not rejoining:
@@ -92,6 +93,20 @@ func in_room() -> bool:
 
 func my_id() -> int:
 	return multiplayer.get_unique_id()
+
+
+## This phone as a player of the room: name, team, ARCore or not, its vest marker.
+func _me(team := 0) -> Dictionary:
+	var Tracker := preload("res://scripts/ar_tracker.gd")
+	return {"name": Settings.player_name, "team": team, "ar": Tracker.availability() >= 1, "tag": Settings.tag_id}
+
+
+## The player wearing vest marker n (not you), or -1.
+func player_with_tag(n: int) -> int:
+	for id in players:
+		if id != my_id() and int(players[id].get("tag", -1)) == n:
+			return id
+	return -1
 
 
 ## This phone's address on the Wi-Fi, like 192.168.1.57.
@@ -131,7 +146,7 @@ func host_room() -> String:
 		return "تعذّر إنشاء الغرفة"
 	_peer = enet
 	multiplayer.multiplayer_peer = _peer
-	players = {1: {"name": Settings.player_name, "team": 0}}
+	players = {1: _me()}
 	obstacles = false
 	_udp_out = PacketPeerUDP.new()
 	_udp_out.set_broadcast_enabled(true)
@@ -174,7 +189,7 @@ func _on_online_room(_code: String, id: int) -> void:
 		return
 	_peer.start(id)
 	if id == 1:
-		players = {1: {"name": Settings.player_name, "team": 0}}
+		players = {1: _me()}
 	room_changed.emit()
 
 
@@ -275,7 +290,7 @@ func _on_peer_disconnected(id: int) -> void:
 
 
 @rpc("any_peer", "reliable")
-func _hello(player_name: String, key: String) -> void:
+func _hello(player_name: String, key: String, ar: bool, tag: int) -> void:
 	if not is_host():
 		return
 	var id := multiplayer.get_remote_sender_id()
@@ -286,7 +301,7 @@ func _hello(player_name: String, key: String) -> void:
 		_kicked.rpc_id(id, "الغرفة ممتلئة أو أن الجولة بدأت")
 		return
 	var counts := team_counts()
-	players[id] = {"name": player_name.left(16), "team": 0 if counts[0] <= counts[1] else 1}
+	players[id] = {"name": player_name.left(16), "team": 0 if counts[0] <= counts[1] else 1, "ar": ar, "tag": tag}
 	_keys[id] = key
 	_sync()
 
@@ -375,15 +390,19 @@ func _begin(info: Dictionary) -> void:
 	_bucket.clear()
 	_blast.clear()
 	last_pose.clear()
+	gps.clear()
 	in_match = true
 	match_started.emit(info)
 
 
 # ---------------- hits: the room maker checks each one ----------------
 
-const HIT_GUN := 0
+const HIT_GUN := 0             # the stick man around the phone (ARCore places)
 const HIT_NADE := 1
+const HIT_TAG := 2              # the vest marker was seen under the cross
+const HIT_GPS := 3              # a person under the cross, and only this player that way (GPS)
 const MAX_SHOT := 60.0          # meters
+const MAX_GPS_SHOT := 150.0     # meters, GPS is rough
 const FACING := deg_to_rad(60)  # the target must be about in front of the shooter
 const NADE_REACH := 4.0         # target to blast point (blast radius 2.5, poses arrive late)
 const NADE_THROW := 40.0        # shooter to blast point
@@ -394,6 +413,7 @@ signal ping_measured(ms: int)
 
 var refused := 0                # hits the room maker said no to (for tests)
 var last_pose := {}             # id -> [pos, yaw]: where each player was last
+var gps := {}                   # id -> [lat, lon, accuracy m, time s]: outdoors, every phone
 var _bucket := {}               # "id:kind" -> [tokens, time]: how fast each one may hit
 var _blast := {}                # id -> [point, time]: the last grenade of each player
 
@@ -434,12 +454,22 @@ func check_hit(from: int, target: int, damage: int, head: bool, kind: int, at: V
 		return "no match"
 	if from == target or not players.has(from) or not players.has(target):
 		return "who"
-	if players[from].team == players[target].team:
-		return "same team"
 	if not state.get(from, {}).get("alive", false) or not state.get(target, {}).get("alive", false):
 		return "dead"
 	if state[target].get("away", false):
 		return "away"
+	if kind == HIT_TAG or kind == HIT_GPS:
+		# the shooter's camera saw them: check only what can be checked
+		if kind == HIT_GPS:
+			if not gps.has(from) or not gps.has(target):
+				return "no place"
+			if gps_distance(from, target) > MAX_GPS_SHOT:
+				return "too far"
+		if not _gun_damage_ok(damage, head):
+			return "damage"
+		if not _token("%d:gun" % from, (10.0 if damage == (30 if head else 20) else 5.0) * 1.3, 4.0):
+			return "too fast"
+		return ""
 	if not last_pose.has(from) or not last_pose.has(target):
 		return "no place"
 	var a: Vector3 = last_pose[from][0]
@@ -478,6 +508,34 @@ func check_hit(from: int, target: int, damage: int, head: bool, kind: int, at: V
 	else:
 		return "kind"
 	return ""
+
+
+func _gun_damage_ok(damage: int, head: bool) -> bool:
+	return damage == (30 if head else 20) or damage == (45 if head else 30)
+
+
+## Meters between two players, from their GPS.
+func gps_distance(a: int, b: int) -> float:
+	return gps_offset(gps[a], gps[b]).length()
+
+
+## Where GPS fix b is from fix a, in meters: x east, y north.
+static func gps_offset(a: Array, b: Array) -> Vector2:
+	var north := (float(b[0]) - float(a[0])) * 110540.0
+	var east := (float(b[1]) - float(a[1])) * 111320.0 * cos(deg_to_rad(float(a[0])))
+	return Vector2(east, north)
+
+
+## This phone's GPS fix, sent to everyone (once a second, outdoors).
+func send_gps(lat: float, lon: float, accuracy: float) -> void:
+	if in_room() and not rejoining:
+		gps[my_id()] = [lat, lon, accuracy, _clock()]
+		_gps.rpc(lat, lon, accuracy)
+
+
+@rpc("any_peer", "unreliable_ordered")
+func _gps(lat: float, lon: float, accuracy: float) -> void:
+	gps[multiplayer.get_remote_sender_id()] = [lat, lon, accuracy, _clock()]
 
 
 ## A bucket that fills at `rate` a second, up to `size`: each hit takes one.
@@ -718,6 +776,9 @@ func _rename(old_id: int, new_id: int) -> void:
 	if last_pose.has(old_id):
 		last_pose[new_id] = last_pose[old_id]
 		last_pose.erase(old_id)
+	if gps.has(old_id):
+		gps[new_id] = gps[old_id]
+		gps.erase(old_id)
 	player_renamed.emit(old_id, new_id)
 
 

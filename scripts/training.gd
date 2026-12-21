@@ -44,7 +44,14 @@ var muzzle_until := 0.0
 # looking around: the phone's gyroscope turns the view, a finger on the screen fine-tunes it
 var yaw := 0.0
 var pitch := 0.0
-var recoil := 0.0   # degrees, goes back to 0 by itself
+var recoil := 0.0   # degrees, goes back to 0 by itself (climbs while you keep firing)
+const MAX_RECOIL := 6.0
+## a sight from the loot: "", "red_dot" or "holo" (lost when you die). [recoil, spread] multipliers
+var sight := ""
+const SIGHTS := {"red_dot": [0.7, 0.6], "holo": [0.55, 0.45]}
+var last_shot_dir := Vector3.FORWARD   # where the last bullet went
+var _last_shot := -10.0
+var _shake_until := 0.0
 var aiming := false
 # camera mode: the view follows the phone exactly (turn and tilt), so the targets stay put on the real world
 var ar_basis := Basis()
@@ -114,6 +121,11 @@ var pause_btn: Panel
 var slot_boxes: Array[Panel] = []
 var slot_labels: Array[Label] = []
 var dot: Panel
+var cross: Control
+var cross_lines: Array[Panel] = []
+var cross_ring: Panel
+var cross_state := 0      # rooms: 0 nobody, 1 a player under the cross (red), 2 a stranger (grey)
+var hud_root: Control
 var arrows: Array[Polygon2D] = []
 var overlay: Control
 var touches := {}      # finger index -> what it is pressing
@@ -293,6 +305,8 @@ const ITEMS := {
 	"rifle_ammo": ["ذخيرة البندقية", "للبندقية", 30],
 	"pistol_ammo": ["ذخيرة المسدس", "للمسدس", 12],
 	"nade": ["قنبلة", "ارمِها لتنفجر", 1],
+	"red_dot": ["نقطة حمراء", "تصويب أدق", 1],
+	"holo": ["منظار هولو", "أدق وارتداد أقل", 1],
 }
 const OPEN_DISTANCE := 1.0    # with ARCore: walk this close to a box to open it (m)
 
@@ -317,6 +331,11 @@ func _build_loot(rng: RandomNumberGenerator) -> void:
 				items = [["nade", 1]]
 			_:
 				items = [["rifle_ammo", 30], ["pistol_ammo", 12], ["nade", 1]]
+		var extra := rng.randf()   # some boxes also hold a sight
+		if extra < 0.25:
+			items.append(["red_dot", 1])
+		elif extra < 0.35:
+			items.append(["holo", 1])
 		var node := Node3D.new()
 		node.position = pos
 		node.rotation.y = rng.randf() * TAU
@@ -432,6 +451,11 @@ func _refresh_box_panel() -> void:
 		if it.kind == "nade":
 			Ui.place(Ui.box(pic, Color("#3E5A3A"), Ui.ROUND), 0.5, 0.5, 0, 3, 30, 30)
 			Ui.place(Ui.box(pic, Color("#2B2E31"), 3), 0.5, 0.5, 0, -14, 12, 8)
+		elif it.kind == "red_dot" or it.kind == "holo":
+			Ui.place(Ui.box(pic, Color("#2B2E31"), 5), 0.5, 0.5, 0, 0, 40, 30)
+			if it.kind == "holo":
+				Ui.place(Ui.box(pic, Color(0, 0, 0, 0), Ui.ROUND, 2, Ui.LASER), 0.5, 0.5, 0, 0, 20, 20)
+			Ui.place(Ui.box(pic, Ui.RED, Ui.ROUND), 0.5, 0.5, 0, 0, 6, 6)
 		else:
 			Ui.place(Ui.box(pic, Color("#556B3A"), 4), 0.5, 0.5, 0, 0, 40, 26)
 			Ui.place(Ui.box(pic, Ui.ACCENT, 1), 0.5, 0.5, 0, 0, 6, 26)
@@ -482,6 +506,8 @@ func _give_item(kind: String, count: int) -> void:
 			weapons[1].reserve += count
 		"nade":
 			grenades = mini(MAX_GRENADES, grenades + count)
+		"red_dot", "holo":
+			sight = kind
 	_say("حصلت على " + ITEMS[kind][0])
 
 
@@ -533,16 +559,22 @@ func _build_hud() -> void:
 	var root := Control.new()
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(Ui.fill(root))
+	hud_root = root
 
-	# crosshair
-	var cross := Control.new()
+	# crosshair (with the camera it climbs with the recoil)
+	cross = Control.new()
 	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(cross)
 	Ui.place(cross, 0.5, 0.5, 0, 0, 40, 40)
+	cross_ring = Ui.box(cross, Color(0, 0, 0, 0), Ui.ROUND, 2, Color.WHITE)
+	Ui.place(cross_ring, 0.5, 0.5, 0, 0, 30, 30)
+	cross_ring.visible = false
 	dot = Ui.box(cross, Color.WHITE, Ui.ROUND)
 	Ui.place(dot, 0.5, 0.5, 0, 0, 5, 5)
 	for p in [Vector4(0, 12, 2.5, 9), Vector4(0, -12, 2.5, 9), Vector4(12, 0, 9, 2.5), Vector4(-12, 0, 9, 2.5)]:
-		Ui.place(Ui.box(cross, Color.WHITE, 2), 0.5, 0.5, p.x, p.y, p.z, p.w)
+		var line := Ui.box(cross, Color.WHITE, 2)
+		Ui.place(line, 0.5, 0.5, p.x, p.y, p.z, p.w)
+		cross_lines.append(line)
 
 	# arrows that point to targets you cannot see
 	for i in MAX_TARGETS:
@@ -716,7 +748,7 @@ func _look(delta: float) -> void:
 		var base := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch)
 		yaw += (base * g).y * delta          # turning around the up axis of the world
 		pitch = clampf(pitch + g.x * delta, -MAX_PITCH, MAX_PITCH)
-	recoil = lerpf(recoil, 0.0, minf(1.0, delta * 9.0))
+	_recoil_back(delta)
 	cam.basis = Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch + deg_to_rad(recoil))
 	cam.fov = lerpf(cam.fov, AIM_FOV if aiming else HIP_FOV, minf(1.0, delta * 14.0))
 
@@ -734,11 +766,9 @@ func _look_ar(delta: float) -> void:
 		camera_status = "ثبّت «Google Play Services for AR» من متجر Play ثم عُد" if st == "install" else ""
 	if tracker != null and tracker.running:
 		tracker.update(get_viewport().get_visible_rect().size)
-		recoil = lerpf(recoil, 0.0, minf(1.0, delta * 9.0))
+		_recoil_back(delta)
 		ar_zoom = lerpf(ar_zoom, 1.6 if aiming else 1.0, minf(1.0, delta * 14.0))
-		var t: Transform3D = ar_world * tracker.pose
-		t.basis = t.basis * Basis(Vector3.RIGHT, deg_to_rad(recoil))
-		cam.transform = t
+		cam.transform = ar_world * tracker.pose
 		cam.fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(tracker.base_fov) / 2.0) / ar_zoom))
 		camera_view.set_zoom(ar_zoom)
 		return
@@ -756,9 +786,30 @@ func _look_ar(delta: float) -> void:
 			ar_basis = ar_basis * Basis(axis.normalized(), measured.angle_to(predicted) * k)
 	ar_settle += delta
 	ar_basis = ar_basis.orthonormalized()
-	recoil = lerpf(recoil, 0.0, minf(1.0, delta * 9.0))
-	cam.basis = ar_basis * Basis(Vector3.RIGHT, deg_to_rad(recoil))
+	_recoil_back(delta)
+	cam.basis = ar_basis
 	cam.fov = lerpf(cam.fov, AIM_FOV if aiming else HIP_FOV, minf(1.0, delta * 14.0))
+
+
+## The kick goes back down once you stop firing for a moment (so it climbs while you hold).
+func _recoil_back(delta: float) -> void:
+	if now - _last_shot > 0.12:
+		recoil = lerpf(recoil, 0.0, minf(1.0, delta * 7.0))
+
+
+## How far above the middle the cross is, in pixels (camera modes: the recoil moves it).
+func aim_offset() -> float:
+	if not ar or recoil <= 0.01:
+		return 0.0
+	var h := get_viewport().get_visible_rect().size.y
+	var focal := h / 2.0 / tan(deg_to_rad(cam.fov) / 2.0)
+	return tan(deg_to_rad(recoil)) * focal
+
+
+## Where the cross is on the screen, 0..1.
+func aim_point() -> Vector2:
+	var h := get_viewport().get_visible_rect().size.y
+	return Vector2(0.5, 0.5 - aim_offset() / h)
 
 
 # ---------------- round ----------------
@@ -793,6 +844,7 @@ func restart() -> void:
 	yaw = 0.0
 	pitch = 0.0
 	recoil = 0.0
+	sight = ""
 	over = false
 	paused = false
 	touches.clear()
@@ -963,16 +1015,23 @@ func _try_fire() -> void:
 	w.fired(now)
 	shots += 1
 	Sfx.play(w.sound, 0.8)
-	recoil += w.recoil * (0.6 if aiming else 1.0)
+	var sm: Array = SIGHTS.get(sight, [1.0, 1.0])
+	var b := cam.global_basis
+	var dir := -b.z
+	if ar and recoil > 0.0:
+		dir = dir.rotated(b.x.normalized(), deg_to_rad(recoil))   # the cross has climbed: so has the bullet
+	recoil = minf(MAX_RECOIL, recoil + w.recoil * (0.6 if aiming else 1.0) * sm[0])
+	_last_shot = now
 	gun_kick = 0.05
 	muzzle.visible = true
 	muzzle_until = now + 0.04
+	if Settings.shake:
+		_shake_until = now + 0.07
 
-	var spread := w.spread * (0.2 if aiming else 1.0)
-	var b := cam.global_basis
-	var dir := -b.z
+	var spread: float = w.spread * (0.2 if aiming else 1.0) * sm[1]
 	dir = dir.rotated(b.y.normalized(), deg_to_rad(_rng.randf_range(-spread, spread)))
 	dir = dir.rotated(b.x.normalized(), deg_to_rad(_rng.randf_range(-spread, spread)))
+	last_shot_dir = dir
 	var from := cam.global_position
 	var to := from + dir * 100.0
 
@@ -1212,12 +1271,28 @@ func _refresh_hud() -> void:
 	health_fill.add_theme_stylebox_override("panel", Ui.style(Ui.GREEN if hp > 35 else Ui.RED, 6))
 	health_label.text = "الصحة %d" % int(hp)
 
-	var marked := now < hit_mark_until
-	dot.modulate = Ui.RED if marked else Color.WHITE
-	dot.scale = Vector2.ONE * (2.0 if marked else 1.0)
-	dot.pivot_offset = dot.size / 2.0
+	_refresh_cross()
 
 	_update_arrows()
+
+
+## The cross: where it is (recoil), how it looks (sight), its color (rooms: who is under it).
+func _refresh_cross() -> void:
+	var off := aim_offset()
+	cross.offset_top = -20.0 - off
+	cross.offset_bottom = 20.0 - off
+	var col: Color = [Color.WHITE, Ui.RED, Color(0.6, 0.6, 0.6)][cross_state]
+	for l in cross_lines:
+		l.visible = sight != "red_dot"
+		l.modulate = col
+	cross_ring.visible = sight == "holo" or (sight == "red_dot" and cross_state != 0)
+	cross_ring.modulate = Ui.LASER if sight == "holo" and cross_state == 0 else col
+	var marked := now < hit_mark_until
+	dot.modulate = Ui.RED if marked or sight == "red_dot" else col
+	dot.scale = Vector2.ONE * (2.0 if marked else (1.5 if sight == "red_dot" else 1.0))
+	dot.pivot_offset = dot.size / 2.0
+	# a small shake of the screen with each shot (settings)
+	hud_root.position = Vector2(randf_range(-3, 3), randf_range(-3, 3)) if now < _shake_until else Vector2.ZERO
 
 
 func _update_arrows() -> void:
