@@ -1209,12 +1209,13 @@ func _update_nades() -> void:
 		n.node.position = path[i]
 		if now - n.start >= FUSE:
 			var p: Vector3 = path[path.size() - 1]
-			for t in targets:
-				if t.alive and (t.node.position + Vector3.UP * 0.9).distance_to(p) <= blast_radius:
-					_kill(t, false)
-			_on_blast(p)
+			if not n.get("remote", false):   # another player's grenade: they count its harm
+				for t in targets:
+					if t.alive and (t.node.position + Vector3.UP * 0.9).distance_to(p) <= blast_radius:
+						_kill(t, false)
+				_on_blast(p)
+				Settings.vibrate()
 			Sfx.play(Sfx.boom)
-			Settings.vibrate()
 			_flash(p, 0.15, blast_radius * 0.8, Ui.ACCENT)
 			n.node.queue_free()
 			nades.erase(n)

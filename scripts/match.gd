@@ -40,6 +40,7 @@ var _gps_next := 0.0
 var _gps_tries := 0
 var _gps_on := false
 var my_gps: Array = []           # [lat, lon, accuracy m, time s]
+const GPS_NADE_SLACK := 2.0     # meters given to GPS's error for grenades
 const HEAD_PART := 0.18          # the top of a person's box that counts as the head
 
 
@@ -69,6 +70,7 @@ func _ready() -> void:
 	Net.player_away.connect(_on_away)
 	Net.connection_lost.connect(_on_lost)
 	Net.connection_back.connect(_on_back)
+	Net.nade_thrown.connect(_on_nade_thrown)
 	vision = preload("res://scripts/vision.gd").new()
 	vision.camera_view = camera_view
 	add_child(vision)
@@ -309,7 +311,8 @@ func _resolve_shot(shot: Dictionary, r: Dictionary) -> void:
 	else:
 		Settings.vibrate(25, 0.3)
 	Net.claim_hit(who.id, dmg, who.head, who.how)
-	var how: String = {Net.HIT_GUN: "ARCore", Net.HIT_TAG: "الشارة", Net.HIT_GPS: "GPS"}.get(who.how, "")
+	var how: String = {Net.HIT_GUN: "ARCore", Net.HIT_TAG: "الشارة", Net.HIT_GPS: "GPS",
+			Net.HIT_AI: "الكشف (آخر لاعب)"}.get(who.how, "")
 	_dbg_add("إصابة %s%s بـ%s (%d)" % [_dbg_name(who.id), " في الرأس" if who.head else "", how, dmg])
 
 
@@ -358,6 +361,13 @@ func _identify(aim: Vector2, r: Dictionary, from: Vector3, dir: Vector3) -> Dict
 			out.how = Net.HIT_GPS
 			out.head = aim.y < head_line
 			return out
+		# 4. only one other player is left: the person seen is them (indoors, no GPS needed)
+		var solo := _only_other()
+		if solo >= 0:
+			out.id = solo
+			out.how = Net.HIT_AI
+			out.head = aim.y < head_line
+			return out
 		out.stranger = true
 		out.why = "شخص غير معروف (لا شارة، ولا موقع يطابقه)"
 	return out
@@ -366,6 +376,18 @@ func _identify(aim: Vector2, r: Dictionary, from: Vector3, dir: Vector3) -> Dict
 ## This phone has ARCore running and lined up with the others: its place is known.
 func _knows_place() -> bool:
 	return _aligned and tracker != null and tracker.running
+
+
+## The one other player still in the game, or -1 if there are more (or none).
+func _only_other() -> int:
+	var found := -1
+	for id in Net.players:
+		if id == Net.my_id() or not _alive(id):
+			continue
+		if found >= 0:
+			return -1
+		found = id
+	return found
 
 
 func _alive(id: int) -> bool:
@@ -496,19 +518,82 @@ func _clock() -> float:
 
 
 func _on_blast(p: Vector3) -> void:
-	if not _knows_place():
-		return   # without ARCore this phone cannot tell where its grenade fell among the others
+	var turn := _north_turn()
+	var land := Vector2.INF   # where it fell from me, in meters: x east, y north
+	if not is_nan(turn) and not my_gps.is_empty() and _clock() - float(my_gps[3]) <= 6.0:
+		var rel := (p - cam.global_position).rotated(Vector3.UP, turn)
+		land = Vector2(rel.x, -rel.z)
 	for id in others:
 		var o: Dictionary = others[id]
-		if not o.node.visible:
-			continue
-		var center := Vector3(o.pos.x, o.pos.y * 0.5, o.pos.z)
-		var d := center.distance_to(p)
+		var d := INF
+		var how := Net.HIT_NADE
+		if _knows_place() and o.node.visible:
+			d = Vector3(o.pos.x, o.pos.y * 0.5, o.pos.z).distance_to(p)
+		elif land != Vector2.INF and Net.gps.has(id) and _clock() - float(Net.gps[id][3]) <= 6.0:
+			# no ARCore on one side: GPS and the compass say about where they are (outdoors)
+			d = maxf(0.0, (Net.gps_offset(my_gps, Net.gps[id]) - land).length() - GPS_NADE_SLACK)
+			how = Net.HIT_GPS_NADE
 		if d <= blast_radius:
 			var dmg := int(90.0 * (1.0 - d / blast_radius)) + 10
 			if Net.state.get(id, {"alive": false}).alive and dmg >= int(Net.state[id].hp):
 				kills += 1
-			Net.claim_hit(id, dmg, false, Net.HIT_NADE, p)
+			var at := p if how == Net.HIT_NADE else Vector3(land.x, 0, land.y)
+			Net.claim_hit(id, dmg, false, how, at)
+			_dbg_add("قنبلة على %s%s (%d)" % [_dbg_name(id), " بـGPS" if how == Net.HIT_GPS_NADE else "", dmg])
+
+
+## How much to turn this phone's world so that -z points north (0 when ARCore is lined up);
+## NAN without a compass.
+func _north_turn() -> float:
+	if _knows_place():
+		return 0.0
+	var h := _heading()
+	if is_nan(h):
+		return NAN
+	var f := -cam.global_basis.z
+	return atan2(f.x, -f.z) - h
+
+
+func _throw_grenade() -> void:
+	var before := nades.size()
+	super._throw_grenade()
+	if nades.size() == before:
+		return
+	var path: PackedVector3Array = nades.back().path
+	var world := path if _knows_place() else PackedVector3Array()
+	var north := PackedVector3Array()
+	var turn := _north_turn()
+	if not is_nan(turn):
+		var feet := Vector3(cam.global_position.x, 0, cam.global_position.z)
+		for q in path:
+			north.append((q - feet).rotated(Vector3.UP, turn))
+	Net.send_nade(world, north)
+
+
+## Another player threw a grenade: draw it where it really flies.
+func _on_nade_thrown(from: int, world: PackedVector3Array, north: PackedVector3Array) -> void:
+	var path := PackedVector3Array()
+	if world.size() > 1 and _knows_place():
+		path = world
+	elif north.size() > 1 and Net.gps.has(from) and not my_gps.is_empty() \
+			and _clock() - float(my_gps[3]) <= 6.0 and _clock() - float(Net.gps[from][3]) <= 6.0:
+		var turn := _north_turn()
+		if not is_nan(turn):
+			var off := Net.gps_offset(my_gps, Net.gps[from])
+			var base := Vector3(off.x, 0, -off.y)
+			var feet := Vector3(cam.global_position.x, 0, cam.global_position.z)
+			for q in north:
+				path.append((base + q).rotated(Vector3.UP, -turn) + feet)
+	if path.is_empty():
+		_say("%s رمى قنبلة" % _player_name(from))
+		_dbg_add("قنبلة من %s: لا يُعرف مكانها هنا" % _dbg_name(from))
+		return
+	var node := _sphere(self, path[0], 0.07, _mat(Color("#3E5A3A")))
+	nades.append({"node": node, "path": path, "start": now, "remote": true})
+
+
+func _player_name(id: int) -> String:
+	return str(Net.players.get(id, {}).get("name", "لاعب"))
 
 
 func _on_hit(_from: int, damage: int) -> void:
@@ -744,6 +829,7 @@ const REASONS := {
 	"too far": "بعيد جدًا", "damage": "ضرر غير صحيح", "not facing": "لست مواجهًا له (عند المضيف)",
 	"too fast": "سرعة إطلاق زائدة", "blast place": "مكان الانفجار بعيد",
 	"too many grenades": "قنابل كثيرة", "kind": "نوع غير معروف",
+	"not alone": "ليس آخر لاعب متبقٍّ",
 }
 
 var _dbg: Label = null
@@ -836,17 +922,33 @@ func _dbg_lines() -> Array[String]:
 		seen = "%d أشخاص · شارات [%s] · %d ms · قبل %.1f ث" % [vision.last.people.size(), ",".join(tags),
 				int(vision.last.ms), vision.age()]
 	l.append("الكشف: %s · شارتي %d" % [seen, Settings.tag_id])
-	l.append("GPS: %s" % ("لا يوجد" if my_gps.is_empty() else "±%d م · قبل %d ث · %d لاعبين" % [int(my_gps[2]),
+	l.append("GPS: %s" % (_gps_status() if my_gps.is_empty() else "±%d م · قبل %d ث · %d لاعبين" % [int(my_gps[2]),
 			int(_clock() - float(my_gps[3])), Net.gps.size()]))
 	var ms := Time.get_ticks_msec()
 	for id in others:
 		var o: Dictionary = others[id]
 		var st: Dictionary = Net.state.get(id, {})
 		var age := "لم يصل" if not o.seen else "%d ms" % (ms - int(o.get("t", ms)))
-		l.append("%s%s: %.1f م · آخر موقع %s · صحة %d%s" % [_dbg_name(id), " (فريقي)" if o.team == my_team else "",
-				Vector2(o.pos.x - p.x, o.pos.z - p.z).length(), age, int(st.get("hp", 0)),
+		var g := "بلا GPS"
+		if Net.gps.has(id):
+			g = "GPS ±%d م قبل %d ث" % [int(Net.gps[id][2]), int(_clock() - float(Net.gps[id][3]))]
+			if not my_gps.is_empty():
+				g += " · يبعد %.0f م" % Net.gps_offset(my_gps, Net.gps[id]).length()
+		l.append("%s%s: %.1f م · آخر موقع %s · صحة %d · %s%s" % [_dbg_name(id), " (فريقي)" if o.team == my_team else "",
+				Vector2(o.pos.x - p.x, o.pos.z - p.z).length(), age, int(st.get("hp", 0)), g,
 				" · منقطع" if st.get("away", false) else ""])
 	return l
+
+
+## Why this phone has no GPS yet.
+func _gps_status() -> String:
+	if not Engine.has_singleton(vision.PLUGIN):
+		return "لا يوجد"
+	if not _gps_on:
+		return "الإذن مرفوض" if _gps_tries >= 3 else "ينتظر الإذن"
+	if not Engine.get_singleton(vision.PLUGIN).gpsEnabled():
+		return "الموقع مطفأ في الهاتف"
+	return "يبحث… (لا يعمل داخل المباني)"
 
 
 func _dbg_tick() -> void:

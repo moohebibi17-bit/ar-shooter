@@ -416,6 +416,8 @@ const HIT_GUN := 0             # the stick man around the phone (ARCore places)
 const HIT_NADE := 1
 const HIT_TAG := 2              # the vest marker was seen under the cross
 const HIT_GPS := 3              # a person under the cross, and only this player that way (GPS)
+const HIT_AI := 4               # a person under the cross, and only one other player is left
+const HIT_GPS_NADE := 5         # a grenade, placed by GPS and compass (phones without ARCore)
 const MAX_SHOT := 60.0          # meters
 const MAX_GPS_SHOT := 150.0     # meters, GPS is rough
 const FACING := deg_to_rad(60)  # the target must be about in front of the shooter
@@ -425,6 +427,7 @@ const NADE_THROW := 40.0        # shooter to blast point
 signal hit_refused(from_id: int, why: String)
 signal my_hit_refused(target: int, why: String)   # the room maker said no to one of your hits
 signal ping_measured(ms: int)
+signal nade_thrown(from_id: int, world: PackedVector3Array, north: PackedVector3Array)
 
 var refused := 0                # hits the room maker said no to (for tests)
 var last_pose := {}             # id -> [pos, yaw]: where each player was last
@@ -473,8 +476,29 @@ func check_hit(from: int, target: int, damage: int, head: bool, kind: int, at: V
 		return "dead"
 	if state[target].get("away", false):
 		return "away"
-	if kind == HIT_TAG or kind == HIT_GPS:
+	if kind == HIT_GPS_NADE:
+		if damage < 10 or damage > 100:
+			return "damage"
+		if not gps.has(from) or not gps.has(target):
+			return "no place"
+		if gps_distance(from, target) > NADE_THROW + 20.0:
+			return "blast place"
+		var t := Time.get_ticks_msec() / 1000.0
+		var last: Array = _blast.get(from, [Vector3.INF, -100.0])
+		if last[0].distance_to(at) > 0.5 or t - last[1] > 0.5:
+			if not _token("%d:nade" % from, 0.5, 2.0):
+				return "too many grenades"
+			_blast[from] = [at, t]
+		return ""
+	if kind == HIT_TAG or kind == HIT_GPS or kind == HIT_AI:
 		# the shooter's camera saw them: check only what can be checked
+		if kind == HIT_AI:
+			var left := []
+			for id in players:
+				if id != from and state.get(id, {}).get("alive", false) and not state[id].get("away", false):
+					left.append(id)
+			if left.size() != 1 or left[0] != target:
+				return "not alone"
 		if kind == HIT_GPS:
 			if not gps.has(from) or not gps.has(target):
 				return "no place"
@@ -551,6 +575,20 @@ func send_gps(lat: float, lon: float, accuracy: float) -> void:
 @rpc("any_peer", "unreliable_ordered")
 func _gps(lat: float, lon: float, accuracy: float) -> void:
 	gps[multiplayer.get_remote_sender_id()] = [lat, lon, accuracy, _clock()]
+
+
+## A grenade was thrown: everyone draws it. world: the path in the shared ARCore world
+## (empty without it); north: the path from the thrower's feet, x east, -z north (empty without a compass).
+func send_nade(world: PackedVector3Array, north: PackedVector3Array) -> void:
+	if in_room() and not rejoining:
+		_nade.rpc(world, north)
+
+
+@rpc("any_peer", "reliable")
+func _nade(world: PackedVector3Array, north: PackedVector3Array) -> void:
+	if world.size() > 400 or north.size() > 400:
+		return
+	nade_thrown.emit(multiplayer.get_remote_sender_id(), world, north)
 
 
 ## A bucket that fills at `rate` a second, up to `size`: each hit takes one.

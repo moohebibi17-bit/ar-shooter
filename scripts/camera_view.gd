@@ -81,6 +81,12 @@ var _oes_on := false
 var _oes_wait := 0.0
 var _corners := PackedFloat32Array()
 var _img_size := Vector2(640, 480)
+## Some phones send the color part in a way Godot reads wrong (all red or green):
+## then the picture is shown in black and white and the person finder gets no colors.
+var colors_bad := false
+var _col_next := 0.0
+var _col_bad_count := 0
+var _col_checks := 0
 var zoom := 1.0
 
 
@@ -208,7 +214,10 @@ func _pick_format() -> Vector2:
 ## Turns the picture by the automatic amount plus the player's fixes from the settings.
 func apply_rotation() -> void:
 	_mat.set_shader_parameter("rot", posmod(_auto_rot + Settings.camera_rotation, 4))
-	_mat.set_shader_parameter("colors", Settings.camera_colors)
+	var c := Settings.camera_colors
+	if c == 0 and colors_bad:
+		c = 2
+	_mat.set_shader_parameter("colors", c)
 	if _oes_mat != null:
 		_oes_mat.set_shader_parameter("colors", Settings.camera_colors)
 
@@ -224,10 +233,12 @@ func _process(_delta: float) -> void:
 		var st: String = tracker.status()
 		_info.text = ("GPU · " if _oes_on else "") + "ARCore %s · %s · الأرض %s · العمق %.1f" % [st, "يتتبّع" if tracker.tracking else "يبحث",
 				"وُجدت" if tracker.floor_found else "-", tracker.center_depth()]
+	if feed != null and tracker == null and now >= _col_next:
+		_check_colors(now)
 	if feed != null and now >= _info_next:
 		_info_next = now + 2.0
 		_info.text = "%s · t%d · r%d+%d · c%d%s" % [_format_name, feed.get_datatype(), _auto_rot,
-				Settings.camera_rotation, Settings.camera_colors, _sample()]
+				Settings.camera_rotation, Settings.camera_colors, _sample()] + (" · ألوان خاطئة: أبيض وأسود" if colors_bad else "")
 
 
 ## Puts the newest ARCore picture on screen.
@@ -293,7 +304,7 @@ func picture() -> Array:
 	if y.get_format() != Image.FORMAT_R8 and y.get_format() != Image.FORMAT_L8:
 		y = y.duplicate()
 		y.convert(Image.FORMAT_L8)   # a color picture: the brightness is enough for markers
-	elif _uv_tex != null:
+	elif _uv_tex != null and not colors_bad:
 		var c: Image = _uv_tex.get_image()
 		if c != null and not c.is_empty() and c.get_format() == Image.FORMAT_RG8:
 			uv = c.get_data()
@@ -308,6 +319,35 @@ func upright_to_view(p: Vector2) -> Vector2:
 	var s := maxf(screen.x / disp.x, screen.y / disp.y)
 	var scaled := disp * s
 	return (p * scaled + (screen - scaled) * 0.5) / screen
+
+
+## Looks at the color part of the picture now and then: a real scene is about grey on average
+## (both values near 128). Far from it three times in a row means the phone's colors come wrong.
+func _check_colors(now: float) -> void:
+	_col_checks += 1
+	_col_next = now + (1.0 if _col_checks < 20 else 5.0)
+	if colors_bad or _uv_tex == null or feed.get_datatype() == CameraFeed.FEED_RGB:
+		return
+	var y: Image = _y_tex.get_image() if _y_tex != null else null
+	if y == null or y.is_empty():
+		return   # no picture yet
+	var img: Image = _uv_tex.get_image()
+	var bad := img == null or img.is_empty() or img.get_format() != Image.FORMAT_RG8
+	if not bad:
+		var su := 0.0
+		var sv := 0.0
+		var n := 0
+		for i in 8:
+			for j in 8:
+				var c := img.get_pixel(img.get_width() * (i * 2 + 1) / 16, img.get_height() * (j * 2 + 1) / 16)
+				su += c.r8
+				sv += c.g8
+				n += 1
+		bad = absf(su / n - 128.0) > 40.0 or absf(sv / n - 128.0) > 40.0
+	_col_bad_count = _col_bad_count + 1 if bad else 0
+	if _col_bad_count >= 3:
+		colors_bad = true
+		apply_rotation()
 
 
 ## Reads the middle of the picture (brightness, then the two color values).
