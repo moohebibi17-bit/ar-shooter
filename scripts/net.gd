@@ -10,6 +10,7 @@ signal hit_received(from_id: int, damage: int)
 signal state_changed(id: int)
 signal loot_gone(index: int, by_id: int)
 signal match_ended(winner_team: int)
+signal round_ended(winner_team: int, seed: int)   # a round is over, the next one comes
 signal pose_received(id: int, pos: Vector3, yaw: float)
 signal player_away(id: int, away: bool)          # lost the line during the match / came back
 signal player_renamed(old_id: int, new_id: int)  # came back: same player, new number
@@ -19,12 +20,16 @@ signal connection_back
 const PORT := 7777
 const DISCOVERY_PORT := 7778
 const MAX_TEAM := 4
+const MAX_HP := 400          # health in rooms (4 times the old 100)
 const AWAY_SECONDS := 30.0   # a player who lost the line keeps their place this long
 const QUIET_SECONDS := 6.0   # online: nothing from the server this long in a match = the line is gone
 
 var players := {}         # id -> {"name", "team" (0 or 1), "ar" (has ARCore), "tag" (vest marker number)}
 var state := {}           # id -> {"hp": int, "alive": bool}, during a match
 var obstacles := false
+var rounds := 3           # the room plays 3 or 5 rounds: the first team to win most of them wins
+var wins := [0, 0]        # rounds won by each team
+var round_no := 1
 var in_match := false
 var found := {}           # rooms seen on the Wi-Fi: ip -> {"name", "count", "time"}
 
@@ -313,14 +318,15 @@ func _kicked(reason: String) -> void:
 
 
 func _sync() -> void:
-	_set_room.rpc(players, obstacles)
+	_set_room.rpc(players, obstacles, rounds)
 	room_changed.emit()
 
 
 @rpc("authority", "reliable")
-func _set_room(p: Dictionary, obs: bool) -> void:
+func _set_room(p: Dictionary, obs: bool, n: int) -> void:
 	players = p
 	obstacles = obs
+	rounds = n
 	room_changed.emit()
 
 
@@ -370,20 +376,29 @@ func set_obstacles(on: bool) -> void:
 		_sync()
 
 
+func set_rounds(n: int) -> void:
+	if is_host() and not in_match:
+		rounds = n
+		_sync()
+
+
 # ---------------- match ----------------
 
 func start_match() -> void:
 	if not is_host() or can_start() != "":
 		return
-	_begin.rpc({"seed": randi(), "obstacles": obstacles, "players": players})
+	_begin.rpc({"seed": randi(), "obstacles": obstacles, "players": players, "rounds": rounds})
 
 
 @rpc("authority", "call_local", "reliable")
 func _begin(info: Dictionary) -> void:
 	players = info.players
+	rounds = int(info.get("rounds", 3))
+	wins = [0, 0]
+	round_no = 1
 	state.clear()
 	for id in players:
-		state[id] = {"hp": 100, "alive": true}
+		state[id] = {"hp": MAX_HP, "alive": true}
 	_loot_taken.clear()
 	_away.clear()
 	_tick.start()
@@ -615,11 +630,32 @@ func _check_end() -> void:
 	var a := alive_count(0)
 	var b := alive_count(1)
 	if a == 0 or b == 0:
-		_end.rpc(1 if a == 0 else 0)
+		var w := 1 if a == 0 else 0
+		var won := wins.duplicate()
+		won[w] += 1
+		if won[w] >= rounds / 2 + 1:
+			_end.rpc(w, won)
+		else:
+			_round_end.rpc(w, won, randi())
+
+
+## A round is over (not the match): everyone comes back with full health, new loot.
+@rpc("authority", "call_local", "reliable")
+func _round_end(winner: int, won: Array, seed: int) -> void:
+	wins = won
+	round_no += 1
+	for id in state:
+		state[id].hp = MAX_HP
+		state[id].alive = true
+	_loot_taken.clear()
+	_bucket.clear()
+	_blast.clear()
+	round_ended.emit(winner, seed)
 
 
 @rpc("authority", "call_local", "reliable")
-func _end(winner: int) -> void:
+func _end(winner: int, won: Array) -> void:
+	wins = won
 	in_match = false
 	match_ended.emit(winner)
 
@@ -762,7 +798,7 @@ func _take_back(key: String, new_id: int) -> void:
 		if _loot_taken[i] == old_id:
 			_loot_taken[i] = new_id
 	_rejoined.rpc(old_id, new_id)
-	_resume.rpc_id(new_id, players, state, _loot_taken.keys())
+	_resume.rpc_id(new_id, players, state, _loot_taken.keys(), wins, round_no)
 	_set_away.rpc(new_id, false)
 
 
@@ -789,9 +825,11 @@ func _rejoined(old_id: int, new_id: int) -> void:
 
 ## To the one who came back: the room as it is now.
 @rpc("authority", "reliable")
-func _resume(p: Dictionary, st: Dictionary, taken: Array) -> void:
+func _resume(p: Dictionary, st: Dictionary, taken: Array, won: Array, n: int) -> void:
 	players = p
 	state = st
+	wins = won
+	round_no = n
 	in_match = true
 	rejoining = false
 	for index in taken:

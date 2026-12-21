@@ -27,6 +27,7 @@ const BUTTONS := {
 	"slot0": [136, 44, "السلاح 1"],
 	"slot1": [136, 44, "السلاح 2"],
 	"open": [64, 64, "فتح"],
+	"sight": [76, 44, "المنظار"],
 }
 ## id -> [center x, center y (parts of the screen, 0 to 1), size]
 const DEFAULT_LAYOUT := {
@@ -37,6 +38,7 @@ const DEFAULT_LAYOUT := {
 	"slot0": [0.584, 0.908, 1.0],
 	"slot1": [0.416, 0.908, 1.0],
 	"open": [0.70, 0.56, 1.0],
+	"sight": [0.27, 0.908, 1.0],
 }
 var layout := {}
 var button_opacity := 100    # 30 to 100

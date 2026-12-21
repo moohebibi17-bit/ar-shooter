@@ -473,34 +473,45 @@ func show_lobby() -> void:
 
 	# the middle: obstacles, friends, QR, start
 	var mid := Ui.box(root, Ui.PANEL, 12, 1, Ui.LINE)
-	Ui.place(mid, 0.5, 0, 0, 72, 268, 70)
+	Ui.place(mid, 0.5, 0, 0, 72, 268, 114)
 	Ui.place(Ui.title(mid, "إضافة حواجز", 16, Ui.TEXT), 1, 0, -14, 8, 150, 26)
 	Ui.place(Ui.label(mid, "للأماكن المفتوحة · 4 لكل فريق", 11, Ui.MUTED), 1, 0, -14, 38, 220, 20)
 	if host:
 		_switch(mid, 18, func(): return Net.obstacles, func(v): Net.set_obstacles(v))
 	else:
 		Ui.place(Ui.title(mid, "نعم" if Net.obstacles else "لا", 15, Ui.ACCENT, HORIZONTAL_ALIGNMENT_LEFT), 0, 0, 16, 18, 60, 28)
+	# how many rounds: the first team to win most of them wins the match
+	Ui.place(Ui.title(mid, "الجولات", 15, Ui.TEXT), 1, 0, -14, 72, 80, 28)
+	if host:
+		var opts := [3, 5]
+		var rounds_row := Ui.segmented(mid, ["3 جولات", "5 جولات"],
+				func(): return opts.find(Net.rounds),
+				func(i): Net.set_rounds(opts[i]),
+				Callable(), 13)
+		Ui.place(rounds_row, 0, 0, 12, 70, 160, 32)
+	else:
+		Ui.place(Ui.title(mid, "%d جولات" % Net.rounds, 15, Ui.ACCENT, HORIZONTAL_ALIGNMENT_LEFT), 0, 0, 16, 72, 100, 28)
 	var link := room_link()
 	var has_invite := Net.online and Online.room_code != ""
 	var has_qr := host and link != ""
 	if has_invite:
 		Ui.place(Ui.button(root, "دعوة الأصدقاء", Ui.PANEL_2, Ui.TEXT, 14, _invite_panel, 8),
-				0.5, 0, 68 if has_qr else 0, 152, 130 if has_qr else 268, 44)
+				0.5, 0, 68 if has_qr else 0, 194, 130 if has_qr else 268, 40)
 	if has_qr:
 		var qb := Ui.button(root, "رمز QR للغرفة", Ui.PANEL_2, Ui.TEXT, 14, _show_qr.bind(link), 8)
 		Ui.paint(qb, Ui.PANEL_2, 8, 1, Ui.LASER)
-		Ui.place(qb, 0.5, 0, -68 if has_invite else 0, 152, 130 if has_invite else 268, 44)
+		Ui.place(qb, 0.5, 0, -68 if has_invite else 0, 194, 130 if has_invite else 268, 40)
 	if host:
 		Ui.place(Ui.label(root, "يضغط المضيف على لاعب لنقله إلى الفريق الآخر", 11, Ui.MUTED,
-				HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 202, 268, 18)
+				HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 238, 268, 18)
 
 	var why := Net.can_start()
 	if host:
 		var start := Ui.button(root, "ابدأ الجولة", Ui.ACCENT, Ui.ON_ACCENT, 22, Net.start_match, 12)
 		start.disabled = why != ""
-		Ui.place(start, 0.5, 0, 0, 226, 268, 62)
+		Ui.place(start, 0.5, 0, 0, 258, 268, 56)
 	Ui.place(Ui.label(root, why if why != "" else ("" if host else "بانتظار المضيف لبدء الجولة"), 12, Ui.MUTED,
-			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 292 if host else 240, 300, 22)
+			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 318 if host else 240, 300, 22)
 
 
 ## A dashed outline (an empty place in a team).

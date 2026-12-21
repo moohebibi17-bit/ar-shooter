@@ -11,12 +11,16 @@ extends "res://scripts/training.gd"
 signal leave_room
 
 const COUNTDOWN := 6.0
+const RESULT_TIME := 3.0       # "you won / you lost" after a round
+const NEXT_COUNTDOWN := 5.0    # then 5 seconds to the next round
 const HEAD_RADIUS := 0.17
 const BODY_RADIUS := 0.28
 
 var info: Dictionary
 var my_team := 0
-var _sent_hp := 100
+var _sent_hp := Net.MAX_HP
+var _result_until := 0.0
+var _result_text := ""
 var _state_next := 0.0
 var _pose_next := 0.0
 var kills := 0          # for your profile
@@ -42,6 +46,7 @@ const HEAD_PART := 0.18          # the top of a person's box that counts as the 
 
 func _ready() -> void:
 	ar = true
+	max_hp = Net.MAX_HP
 	aim_pickup = false   # in the room you walk to the loot
 	super._ready()
 	blast_radius = 2.5
@@ -59,6 +64,7 @@ func _ready() -> void:
 	Net.state_changed.connect(func(_id): _refresh_others())
 	Net.loot_gone.connect(_on_loot_gone)
 	Net.match_ended.connect(_on_match_end)
+	Net.round_ended.connect(_on_round_end)
 	Net.player_renamed.connect(_on_renamed)
 	Net.player_away.connect(_on_away)
 	Net.connection_lost.connect(_on_lost)
@@ -294,7 +300,7 @@ func _resolve_shot(shot: Dictionary, r: Dictionary) -> void:
 	if who.head:
 		dmg = int(dmg * 1.5)
 	# you hit someone: a light buzz, a bit more for the head, longer if it ends them
-	var their_hp: int = Net.state.get(who.id, {"hp": 100}).hp
+	var their_hp: int = Net.state.get(who.id, {"hp": Net.MAX_HP}).hp
 	if dmg >= their_hp:
 		kills += 1
 		Settings.vibrate(120, 0.6)
@@ -336,8 +342,8 @@ func _identify(aim: Vector2, r: Dictionary, from: Vector3, dir: Vector3) -> Dict
 	if ai and not out.box:
 		out.why = "لا يوجد شخص تحت التصويب"
 		return out
-	# 2. the stick man (ARCore places)
-	var st := _stick_hit(from, dir)
+	# 2. the stick man (ARCore places): only if this phone knows where it is itself
+	var st := _stick_hit(from, dir) if _knows_place() else {"id": -1}
 	if st.id >= 0:
 		out.id = st.id
 		out.how = Net.HIT_GUN
@@ -355,6 +361,11 @@ func _identify(aim: Vector2, r: Dictionary, from: Vector3, dir: Vector3) -> Dict
 		out.stranger = true
 		out.why = "شخص غير معروف (لا شارة، ولا موقع يطابقه)"
 	return out
+
+
+## This phone has ARCore running and lined up with the others: its place is known.
+func _knows_place() -> bool:
+	return _aligned and tracker != null and tracker.running
 
 
 func _alive(id: int) -> bool:
@@ -485,6 +496,8 @@ func _clock() -> float:
 
 
 func _on_blast(p: Vector3) -> void:
+	if not _knows_place():
+		return   # without ARCore this phone cannot tell where its grenade fell among the others
 	for id in others:
 		var o: Dictionary = others[id]
 		if not o.node.visible:
@@ -507,6 +520,7 @@ func _on_hit(_from: int, damage: int) -> void:
 		alive = false
 		fire_held = 0
 		sight = ""
+		sights_owned.clear()
 		Net.send_state(0, false)
 	else:
 		_send_hp()
@@ -560,9 +574,11 @@ func _send_hp() -> void:
 func _process(delta: float) -> void:
 	if running:
 		round_end = now + 999.0
-	if not running and not over:
-		_align()
+	if not running and not over and Net.round_no == 1:
+		_align()   # the first round only: then everyone has walked away from the start
 	super._process(delta)
+	if not running and not over and now < _result_until:
+		center_label.text = _result_text
 	if over:
 		return
 	if alive and int(hp) != _sent_hp and now >= _state_next:
@@ -623,10 +639,13 @@ func _align() -> void:
 
 func _refresh_hud() -> void:
 	super._refresh_hud()
+	mode_label.text = "الجولة %d" % Net.round_no
 	time_label.text = "فريقك %d" % Net.alive_count(my_team)
 	score_label.text = "العدو %d" % Net.alive_count(1 - my_team)
 	if not running and not over:
 		status_label.text = "قفوا جميعًا في المكان نفسه حتى تبدأ المباراة"
+		if Net.round_no > 1:
+			status_label.text = "النتيجة %s · الجولة %d تبدأ بعد قليل" % [_score_text(), Net.round_no]
 		if tracker == null:
 			status_label.text = "بدون ARCore: تُحسب الإصابات بالشارة أو بالـGPS"
 	elif not alive:
@@ -666,6 +685,38 @@ func _pause() -> void:
 			_say("تم نسخ السجل: ألصقه في المحادثة"))
 
 
+## A round is over: "you won" or "you lost", then 5 seconds, then the next round.
+func _on_round_end(winner: int, seed: int) -> void:
+	var won := winner == my_team
+	_result_text = "لقد فزت!" if won else "لقد خسرت"
+	Sfx.play(Sfx.head if won else Sfx.empty)
+	var kept := [hits, heads, shots]
+	restart()   # full health, fresh guns, no sights
+	hits = kept[0]
+	heads = kept[1]
+	shots = kept[2]
+	countdown_end = now + RESULT_TIME + NEXT_COUNTDOWN
+	_result_until = now + RESULT_TIME
+	_pending_shots.clear()
+	cross_state = 0
+	# new loot for the new round, the same on every phone
+	_close_box()
+	for l in loot:
+		l.node.queue_free()
+	loot.clear()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed
+	_build_loot(rng)
+	_send_hp()
+	_refresh_others()
+	_dbg_add("انتهت الجولة: %s · النتيجة %s" % [_result_text, _score_text()])
+
+
+## Rounds won: your team first.
+func _score_text() -> String:
+	return "%d - %d" % [Net.wins[my_team], Net.wins[1 - my_team]]
+
+
 func _on_match_end(winner: int) -> void:
 	over = true
 	running = false
@@ -675,8 +726,8 @@ func _on_match_end(winner: int) -> void:
 	var win := winner == my_team
 	if Online.is_online():
 		Online.report_match(win, kills)
-	var card := _panel("النصر!" if win else "الهزيمة", "الإصابات %d" % hits)
-	Ui.place(Ui.label(card, "في الرأس %d   ·   أُصبت %d مرة" % [heads, shots], 14, Ui.MUTED,
+	var card := _panel("النصر!" if win else "الهزيمة", "النتيجة %s" % _score_text())
+	Ui.place(Ui.label(card, "الإصابات %d   ·   في الرأس %d" % [hits, heads], 14, Ui.MUTED,
 			HORIZONTAL_ALIGNMENT_CENTER), 0.5, 0, 0, 100, 400, 22)
 	_panel_button(card, 150, "العودة إلى الغرفة", Ui.ACCENT, Ui.ON_ACCENT, func(): quit.emit())
 	_panel_button(card, 204, "خروج", Ui.LINE, Ui.TEXT, func(): leave_room.emit())

@@ -48,6 +48,7 @@ var recoil := 0.0   # degrees, goes back to 0 by itself (climbs while you keep f
 const MAX_RECOIL := 6.0
 ## a sight from the loot: "", "red_dot" or "holo" (lost when you die). [recoil, spread] multipliers
 var sight := ""
+var sights_owned: Array[String] = []   # the sights you picked up: choose one with the sight button
 const SIGHTS := {"red_dot": [0.7, 0.6], "holo": [0.55, 0.45]}
 var last_shot_dir := Vector3.FORWARD   # where the last bullet went
 var _last_shot := -10.0
@@ -71,6 +72,7 @@ var loot: Array[Dictionary] = []              # {"node", "pos", "kind", "gone", 
 ## true: you can also pick loot up by keeping the cross on it (you cannot walk to it)
 var aim_pickup := true
 
+var max_hp := 100.0   # rooms: 400
 var hp := 100.0
 var alive := true
 var last_damage := -100.0
@@ -126,6 +128,12 @@ var cross_lines: Array[Panel] = []
 var cross_ring: Panel
 var cross_state := 0      # rooms: 0 nobody, 1 a player under the cross (red), 2 a stranger (grey)
 var hud_root: Control
+var mode_label: Label
+var sight_btn: Panel
+var sight_label: Label
+var sight_panel: Panel
+var sight_cards: Array[Panel] = []
+var sight_choices: Array[String] = []
 var arrows: Array[Polygon2D] = []
 var overlay: Control
 var touches := {}      # finger index -> what it is pressing
@@ -507,7 +515,10 @@ func _give_item(kind: String, count: int) -> void:
 		"nade":
 			grenades = mini(MAX_GRENADES, grenades + count)
 		"red_dot", "holo":
-			sight = kind
+			if not sights_owned.has(kind):
+				sights_owned.append(kind)
+			if sight == "":
+				sight = kind   # the first one goes on by itself; change it with the sight button
 	_say("حصلت على " + ITEMS[kind][0])
 
 
@@ -598,7 +609,7 @@ func _build_hud() -> void:
 	Ui.fill(Ui.label(pause_btn, "II", 16, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	var tag := Ui.box(root, Ui.GLASS, 8)
 	Ui.place(tag, 0, 0, 16, 10, 70, 26)
-	Ui.fill(Ui.label(tag, "كاميرا" if ar else "التدريب", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	mode_label = Ui.fill(Ui.label(tag, "كاميرا" if ar else "التدريب", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
 
 	# health, top left
 	var hbg := Ui.box(root, Ui.GLASS, 8)
@@ -632,6 +643,16 @@ func _build_hud() -> void:
 		slot_boxes.append(b)
 		slot_labels.append(Ui.fill(Ui.title(b, "", 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label)
 
+	# the sight button: opens the list of sights you have, to fit one or change it
+	sight_btn = Ui.box(root, Ui.GLASS, 10)
+	Settings.lay(sight_btn, "sight")
+	sight_btn.modulate.a = alpha
+	sight_label = Ui.fill(Ui.title(sight_btn, "المنظار", 12, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)) as Label
+	sight_btn.visible = false
+	sight_panel = Ui.box(root, Color(Ui.BG, 0.9), 12)
+	Ui.place(sight_panel, 0.5, 0.5, 0, 6, 444, 130)
+	sight_panel.visible = false
+
 	# the open box: a panel in the middle with what is inside
 	box_panel = Ui.box(root, Color(Ui.BG, 0.86), 12)
 	Ui.place(box_panel, 0.5, 0.5, 0, 6, 444, 190)
@@ -643,6 +664,11 @@ func _build_hud() -> void:
 # A finger that lands anywhere else turns the view as it slides.
 
 func _role_at(pos: Vector2) -> String:
+	if sight_panel.visible:
+		for i in sight_cards.size():
+			if sight_cards[i].get_global_rect().has_point(pos):
+				return "sightcard%d" % i
+		return "sightclose"   # a tap anywhere else closes the list
 	if box_panel.visible:
 		if box_close.get_global_rect().grow(8).has_point(pos):
 			return "close"
@@ -654,7 +680,9 @@ func _role_at(pos: Vector2) -> String:
 	if open_btn.visible and open_btn.get_global_rect().grow(6).has_point(pos):
 		return "open"
 	var map := [[fire_btn, "fire"], [aim_btn, "aim"], [reload_btn, "reload"], [nade_btn, "nade"],
-			[slot_boxes[0], "slot0"], [slot_boxes[1], "slot1"], [pause_btn, "pause"]]
+			[slot_boxes[0], "slot0"], [slot_boxes[1], "slot1"], [pause_btn, "pause"], [sight_btn, "sight"]]
+	if not sight_btn.visible:
+		map.pop_back()
 	for pair in map:
 		if (pair[0] as Control).get_global_rect().grow(6).has_point(pos):
 			return pair[1]
@@ -723,6 +751,15 @@ func _press(role: String) -> void:
 			_switch(0)
 		var r when r.begins_with("card"):
 			_take_item(open_box, box_items[int(r.substr(4))])
+		"sight":
+			_open_sights()
+		"sightclose":
+			sight_panel.visible = false
+		var r when r.begins_with("sightcard"):
+			sight = sight_choices[int(r.substr(9))]
+			sight_panel.visible = false
+			Sfx.play(Sfx.reload, 0.6)
+			_say("تم تركيب " + ITEMS[sight][0] if sight != "" else "بدون منظار")
 		"slot1":
 			_switch(1)
 		"pause":
@@ -831,7 +868,7 @@ func restart() -> void:
 	weapons[1].reserve = START_PISTOL_SPARE
 	current = 0
 	grenades = START_GRENADES
-	hp = 100.0
+	hp = max_hp
 	alive = true
 	died = false
 	last_damage = -100.0
@@ -845,6 +882,9 @@ func restart() -> void:
 	pitch = 0.0
 	recoil = 0.0
 	sight = ""
+	sights_owned.clear()
+	if sight_panel != null:
+		sight_panel.visible = false
 	over = false
 	paused = false
 	touches.clear()
@@ -897,8 +937,8 @@ func _process(delta: float) -> void:
 	_update_nade_marker()
 	_update_flashes()
 	# health comes back by itself after 10 seconds without damage
-	if alive and hp < 100.0 and now - last_damage >= REGEN_AFTER:
-		hp = minf(100.0, hp + REGEN_SPEED * delta)
+	if alive and hp < max_hp and now - last_damage >= REGEN_AFTER:
+		hp = minf(max_hp, hp + REGEN_SPEED * max_hp / 100.0 * delta)
 	hurt.color.a = maxf(0.0, hurt.color.a - delta * 1.5)
 	_check_loot(delta)
 
@@ -1263,17 +1303,55 @@ func _refresh_hud() -> void:
 		status = "جارٍ التلقيم..."
 	elif cw.mag == 0 and cw.reserve == 0:
 		status = "نفدت الذخيرة: بدّل السلاح"
-	elif hp < 100.0 and now - last_damage < REGEN_AFTER:
+	elif hp < max_hp and now - last_damage < REGEN_AFTER:
 		status = "تتعافى الصحة بعد %d ثوانٍ" % ceili(REGEN_AFTER - (now - last_damage))
 	status_label.text = status
 	nade_label.text = ("ارمِ!" if nade_aiming else "قنبلة ×%d" % grenades)
-	health_fill.size.x = 164.0 * hp / 100.0
-	health_fill.add_theme_stylebox_override("panel", Ui.style(Ui.GREEN if hp > 35 else Ui.RED, 6))
+	health_fill.size.x = 164.0 * hp / max_hp
+	health_fill.add_theme_stylebox_override("panel", Ui.style(Ui.GREEN if hp > 0.35 * max_hp else Ui.RED, 6))
+	sight_btn.visible = not sights_owned.is_empty()
+	sight_label.text = "المنظار" if sight == "" else ITEMS[sight][0]
 	health_label.text = "الصحة %d" % int(hp)
 
 	_refresh_cross()
 
 	_update_arrows()
+
+
+## The list of your sights (like the attachments menu): tap one to fit it.
+func _open_sights() -> void:
+	if sight_panel.visible:
+		sight_panel.visible = false
+		return
+	_close_box()
+	for c in sight_panel.get_children():
+		c.queue_free()
+	sight_cards.clear()
+	sight_choices.clear()
+	Ui.place(Ui.title(sight_panel, "المنظار", 16, Ui.TEXT), 1, 0, -16, 8, 200, 28)
+	Ui.place(Ui.label(sight_panel, "اختر ما تركّبه على السلاح", 12, Ui.MUTED), 1, 0, -100, 8, 220, 28)
+	var choices: Array[String] = [""]
+	choices.append_array(sights_owned)
+	for n in choices.size():
+		var k: String = choices[n]
+		var on := k == sight
+		var card := Ui.box(sight_panel, Color(0.86, 0.88, 0.9, 0.92) if not on else Color(Ui.ACCENT, 0.95), 6, 2 if on else 0, Color.WHITE)
+		Ui.place(card, 1, 0, -10 - n * 142, 46, 136, 64)
+		var pic := Control.new()
+		pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.add_child(pic)
+		Ui.place(pic, 1, 0.5, -6, 0, 44, 44)
+		Ui.place(Ui.box(pic, Color("#2B2E31"), 5), 0.5, 0.5, 0, 0, 40, 30)
+		if k == "holo":
+			Ui.place(Ui.box(pic, Color(0, 0, 0, 0), Ui.ROUND, 2, Ui.LASER), 0.5, 0.5, 0, 0, 20, 20)
+		if k != "":
+			Ui.place(Ui.box(pic, Ui.RED, Ui.ROUND), 0.5, 0.5, 0, 0, 6, 6)
+		var dark := Color("#15191D")
+		Ui.place(Ui.label(card, "بدون منظار" if k == "" else ITEMS[k][0], 13, dark), 1, 0, -54, 6, 80, 20)
+		Ui.place(Ui.label(card, "مركّب" if on else ("التصويب العادي" if k == "" else ITEMS[k][1]), 10, Color("#4A535C")), 1, 0, -54, 26, 80, 18)
+		sight_cards.append(card)
+		sight_choices.append(k)
+	sight_panel.visible = true
 
 
 ## The cross: where it is (recoil), how it looks (sight), its color (rooms: who is under it).
