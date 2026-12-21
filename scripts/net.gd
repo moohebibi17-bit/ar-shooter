@@ -477,11 +477,10 @@ func check_hit(from: int, target: int, damage: int, head: bool, kind: int, at: V
 	if state[target].get("away", false):
 		return "away"
 	if kind == HIT_GPS_NADE:
-		if damage < 10 or damage > 100:
+		# placed by GPS, or by where the thrower's camera saw them: check GPS only if both have it
+		if damage < 10 or damage > MAX_HP:
 			return "damage"
-		if not gps.has(from) or not gps.has(target):
-			return "no place"
-		if gps_distance(from, target) > NADE_THROW + 20.0:
+		if gps.has(from) and gps.has(target) and gps_distance(from, target) > NADE_THROW + 20.0:
 			return "blast place"
 		var t := Time.get_ticks_msec() / 1000.0
 		var last: Array = _blast.get(from, [Vector3.INF, -100.0])
@@ -533,7 +532,7 @@ func check_hit(from: int, target: int, damage: int, head: bool, kind: int, at: V
 		if not _token("%d:gun" % from, rate * 1.3, 4.0):
 			return "too fast"
 	elif kind == HIT_NADE:
-		if damage < 10 or damage > 100:
+		if damage < 10 or damage > MAX_HP:
 			return "damage"
 		if at.distance_to(b) > NADE_REACH or at.distance_to(a) > NADE_THROW:
 			return "blast place"

@@ -41,6 +41,8 @@ var _gps_tries := 0
 var _gps_on := false
 var my_gps: Array = []           # [lat, lon, accuracy m, time s]
 const GPS_NADE_SLACK := 2.0     # meters given to GPS's error for grenades
+const SEEN_FOR := 8.0           # a player seen by the camera stays "there" this long (seconds)
+var _seen := {}                 # id -> [Vector2 meters from me (x east, y north), time]: seen by the camera
 const HEAD_PART := 0.18          # the top of a person's box that counts as the head
 
 
@@ -260,7 +262,9 @@ func _shoot_players() -> void:
 ## The camera picture came back: settle the shots that waited for it, color the cross.
 func _on_seen(r: Dictionary) -> void:
 	_flush_shots(r)
-	_update_cross(r)
+	_note_sightings(r)
+	if aiming or Settings.ai_boxes:
+		_update_cross(r)
 	if r.get("failed", false):
 		_dbg_add("الكشف فشل: " + vision.error())
 	_boxes.queue_redraw()
@@ -520,26 +524,81 @@ func _clock() -> float:
 func _on_blast(p: Vector3) -> void:
 	var turn := _north_turn()
 	var land := Vector2.INF   # where it fell from me, in meters: x east, y north
-	if not is_nan(turn) and not my_gps.is_empty() and _clock() - float(my_gps[3]) <= 6.0:
+	if not is_nan(turn):
 		var rel := (p - cam.global_position).rotated(Vector3.UP, turn)
 		land = Vector2(rel.x, -rel.z)
 	for id in others:
 		var o: Dictionary = others[id]
 		var d := INF
 		var how := Net.HIT_NADE
+		var where := ""
 		if _knows_place() and o.node.visible:
 			d = Vector3(o.pos.x, o.pos.y * 0.5, o.pos.z).distance_to(p)
-		elif land != Vector2.INF and Net.gps.has(id) and _clock() - float(Net.gps[id][3]) <= 6.0:
-			# no ARCore on one side: GPS and the compass say about where they are (outdoors)
-			d = maxf(0.0, (Net.gps_offset(my_gps, Net.gps[id]) - land).length() - GPS_NADE_SLACK)
-			how = Net.HIT_GPS_NADE
-		if d <= blast_radius:
-			var dmg := int(90.0 * (1.0 - d / blast_radius)) + 10
-			if Net.state.get(id, {"alive": false}).alive and dmg >= int(Net.state[id].hp):
-				kills += 1
-			var at := p if how == Net.HIT_NADE else Vector3(land.x, 0, land.y)
-			Net.claim_hit(id, dmg, false, how, at)
-			_dbg_add("قنبلة على %s%s (%d)" % [_dbg_name(id), " بـGPS" if how == Net.HIT_GPS_NADE else "", dmg])
+		elif land != Vector2.INF:
+			# no ARCore on one side: GPS, or where the camera last saw them, with the compass
+			var rel := _rel_of(id)
+			if not rel.is_empty():
+				d = maxf(0.0, (rel[0] - land).length() - float(rel[1]))
+				how = Net.HIT_GPS_NADE
+				where = rel[2]
+		if d > blast_radius:
+			if d < INF:
+				_dbg_add("قنبلة: %s على بعد %.1f م منها%s" % [_dbg_name(id), d, " (" + where + ")" if where != "" else ""])
+			continue
+		# inside the blast: it ends them
+		var dmg := int(Net.state.get(id, {"hp": Net.MAX_HP}).hp)
+		dmg = clampi(dmg, 10, Net.MAX_HP)
+		if Net.state.get(id, {"alive": false}).alive:
+			kills += 1
+		var at := p if how == Net.HIT_NADE else Vector3(land.x, 0, land.y)
+		Net.claim_hit(id, dmg, false, how, at)
+		_dbg_add("قنبلة على %s%s (%d)" % [_dbg_name(id), " بـ" + where if where != "" else "", dmg])
+
+
+## Where another player is from me, in meters (x east, y north), without ARCore places:
+## [offset, error to allow, how] from GPS (outdoors) or from where the camera last saw them; [] if unknown.
+func _rel_of(id: int) -> Array:
+	if not my_gps.is_empty() and Net.gps.has(id) and _clock() - float(my_gps[3]) <= 6.0 \
+			and _clock() - float(Net.gps[id][3]) <= 6.0 and float(my_gps[2]) <= 20.0 and float(Net.gps[id][2]) <= 20.0:
+		return [Net.gps_offset(my_gps, Net.gps[id]), GPS_NADE_SLACK, "GPS"]
+	if _seen.has(id) and _clock() - float(_seen[id][1]) <= SEEN_FOR:
+		return [_seen[id][0], 1.0, "الكاميرا"]
+	return []
+
+
+## The camera saw people: remember where the players among them are (marker on them, or the last one left).
+func _note_sightings(r: Dictionary) -> void:
+	if r.get("failed", false) or not r.get("with_people", false):
+		return
+	var h := _heading()
+	if is_nan(h):
+		return
+	var people: Array = r.get("people", [])
+	for b in people:
+		var id := -1
+		for t in r.get("tags", []):
+			if (b as Rect2).grow(0.02).has_point(t.pos):
+				id = Net.player_with_tag(t.id)
+		if id < 0 and people.size() == 1:
+			id = _only_other()
+		if id < 0 or id == Net.my_id():
+			continue
+		_seen[id] = [_sight_offset(b, h), _clock()]
+
+
+## A person's box on the screen -> meters from me (x east, y north), heading h from north.
+func _sight_offset(b: Rect2, h: float) -> Vector2:
+	var vfov := deg_to_rad(tracker.base_fov if tracker != null and tracker.running else 50.0)
+	var vs := get_viewport().get_visible_rect().size
+	var dist := 4.0   # feet or head cut off: a guess
+	if b.position.y > 0.02 and b.end.y < 0.98 and b.size.y > 0.01:
+		dist = clampf(1.7 / (b.size.y * 2.0 * tan(vfov / 2.0)), 0.5, 40.0)
+	if _knows_place():
+		var depth: float = tracker.center_depth()
+		if depth > 0.3 and absf(b.get_center().x - 0.5) < 0.15:
+			dist = depth   # ARCore measured it
+	var a := h + atan((b.get_center().x - 0.5) * 2.0 * tan(vfov / 2.0) * vs.x / vs.y)
+	return Vector2(sin(a), cos(a)) * dist
 
 
 ## How much to turn this phone's world so that -z points north (0 when ARCore is lined up);
@@ -575,11 +634,10 @@ func _on_nade_thrown(from: int, world: PackedVector3Array, north: PackedVector3A
 	var path := PackedVector3Array()
 	if world.size() > 1 and _knows_place():
 		path = world
-	elif north.size() > 1 and Net.gps.has(from) and not my_gps.is_empty() \
-			and _clock() - float(my_gps[3]) <= 6.0 and _clock() - float(Net.gps[from][3]) <= 6.0:
+	elif north.size() > 1 and not _rel_of(from).is_empty():
 		var turn := _north_turn()
 		if not is_nan(turn):
-			var off := Net.gps_offset(my_gps, Net.gps[from])
+			var off: Vector2 = _rel_of(from)[0]
 			var base := Vector3(off.x, 0, -off.y)
 			var feet := Vector3(cam.global_position.x, 0, cam.global_position.z)
 			for q in north:
@@ -690,9 +748,10 @@ func _vision_tick() -> void:
 		_boxes.queue_redraw()
 	if not vision.available() or not alive or not running:
 		return
-	if (aiming or Settings.ai_boxes) and not vision.busy() and now >= _vision_next:
+	# while aiming: often; otherwise once a second, to know where the others are (grenades)
+	if not vision.busy() and now >= _vision_next and (aiming or Settings.ai_boxes or Settings.ai_detect):
 		if vision.request(Settings.ai_detect):
-			_vision_next = now + 0.15
+			_vision_next = now + (0.15 if aiming or Settings.ai_boxes else 1.0)
 
 
 ## During the countdown: work out how ARCore's world sits against north and the start spot.
@@ -930,6 +989,8 @@ func _dbg_lines() -> Array[String]:
 		var st: Dictionary = Net.state.get(id, {})
 		var age := "لم يصل" if not o.seen else "%d ms" % (ms - int(o.get("t", ms)))
 		var g := "بلا GPS"
+		if _seen.has(id) and _clock() - float(_seen[id][1]) <= SEEN_FOR:
+			g = "رأيته قبل %d ث على %.0f م · " % [int(_clock() - float(_seen[id][1])), (_seen[id][0] as Vector2).length()] + g
 		if Net.gps.has(id):
 			g = "GPS ±%d م قبل %d ث" % [int(Net.gps[id][2]), int(_clock() - float(Net.gps[id][3]))]
 			if not my_gps.is_empty():
